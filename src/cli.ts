@@ -227,15 +227,18 @@ async function executeChecks(params: {
     writeReceiptFiles(receipt, written);
   }
 
+  process.stdout.write(renderReceiptOutput(receipt, written));
+
   const sarifFlag = getStringFlag(params.flags, "--sarif");
   if (sarifFlag) {
     const sarifPath = path.resolve(sarifFlag);
-    fs.mkdirSync(path.dirname(sarifPath), { recursive: true });
+    const sarifDir = path.dirname(sarifPath);
+    if (!fs.existsSync(sarifDir)) {
+      fs.mkdirSync(sarifDir, { recursive: true });
+    }
     fs.writeFileSync(sarifPath, JSON.stringify(renderReceiptSarif(receipt), null, 2) + "\n", "utf8");
     process.stdout.write(`  SARIF    ${sarifPath}\n`);
   }
-
-  process.stdout.write(renderReceiptOutput(receipt, written));
   return receipt.exitCode;
 }
 
