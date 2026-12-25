@@ -14,7 +14,7 @@ Your unit tests can pass while concurrent requests double-debit a wallet, a repl
 Run the built-in SaaS demo server (vulnerable mode catches all three bugs and exits `1`; fixed mode passes all three and exits `0`):
 
 ```bash
-# Installed from npm (after v0.1.0 is published)
+# Run directly from npm
 npx wireseam demo --mode vulnerable
 npx wireseam demo --mode fixed
 
