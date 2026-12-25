@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "project": "supabase-read-committed-benchmark",
+  "baseUrl": "http://127.0.0.1:4100",
+  "checks": [
+    {
+      "id": "wallet-fixed",
+      "name": "Supabase READ COMMITTED double-debit (atomic UPDATE)",
+      "kind": "race",
+      "concurrency": 8,
+      "waves": 1,
+      "beforeWave": { "url": "/reset", "method": "POST" },
+      "request": { "url": "/debit/fixed", "method": "POST" },
+      "expect": { "maxSuccessStatuses": 1 }
+    }
+  ]
+}
