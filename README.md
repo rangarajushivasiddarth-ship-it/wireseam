@@ -172,17 +172,25 @@ Only run `wireseam` against systems you own or have explicit permission to test.
 
 ## GitHub Action
 
-Inside this repo (or once referencing the published GitHub repo/tag), `action.yml` runs `wireseam`, writes a job summary table, and updates a single marked PR comment (`<!-- wireseam-ci-report -->`):
+`action.yml` runs `wireseam`, writes a job summary table, and creates or updates a single marked PR comment (`<!-- wireseam-ci-report -->`). When run from another repository, add `actions/setup-node@v4` (Node 22+) and pin the action tag (the fallback installs the matching `wireseam` version from npm):
 
 ```yaml
-- uses: ./
-  with:
-    command: run
-    config: wireseam.config.json
-    post-pr-comment: "true"
+permissions:
+  contents: read
+  pull-requests: write
+
+steps:
+  - uses: actions/checkout@v4
+  - uses: actions/setup-node@v4
+    with:
+      node-version: "24"
+  - uses: rangarajushivasiddarth-ship-it/wireseam@v0.1.2
+    with:
+      command: run
+      config: wireseam.config.json
 ```
 
-When using `action.yml` from another repo, grant `pull-requests: write` on the job if you want PR comment updates; read-only fork tokens degrade to a warning without masking the `wireseam` exit code.
+Read-only fork tokens degrade PR comment updates to a warning without masking the `wireseam` exit code.
 
 ## Scope and Roadmap
 

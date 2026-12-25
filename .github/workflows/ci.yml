@@ -62,5 +62,37 @@ jobs:
       - name: Verify receipt fingerprint from action output
         run: node dist/cli.js replay ci-wireseam-receipt.json
 
+      - name: Run local composite action (vulnerable demo)
+        id: vuln_action
+        continue-on-error: true
+        uses: ./
+        with:
+          command: demo
+          demo-mode: vulnerable
+          post-pr-comment: "false"
+          json-path: ci-wireseam-vuln-receipt.json
+          html-path: ci-wireseam-vuln-report.html
+
+      - name: Verify vulnerable action exit propagation and outputs
+        env:
+          OUTCOME: ${{ steps.vuln_action.outcome }}
+          EXIT_CODE: ${{ steps.vuln_action.outputs.exit-code }}
+          VERDICT: ${{ steps.vuln_action.outputs.verdict }}
+        run: |
+          set -euo pipefail
+          if [ "$OUTCOME" != "failure" ]; then
+            echo "::error::Expected vulnerable action outcome 'failure', got '$OUTCOME'"
+            exit 1
+          fi
+          if [ "$EXIT_CODE" != "1" ]; then
+            echo "::error::Expected exit-code '1', got '$EXIT_CODE'"
+            exit 1
+          fi
+          if [ "$VERDICT" != "FAIL" ]; then
+            echo "::error::Expected verdict 'FAIL', got '$VERDICT'"
+            exit 1
+          fi
+          node dist/cli.js replay ci-wireseam-vuln-receipt.json
+
       - name: Inspect npm tarball contents
         run: npm pack --dry-run

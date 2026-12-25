@@ -39,7 +39,7 @@ inputs:
     required: false
     default: "wireseam-report.html"
   package-spec:
-    description: "Optional npm package spec when running outside the wireseam repo (for example wireseam@0.1.0)"
+    description: "Optional npm package spec when running outside the wireseam repo (defaults to the version in package.json)"
     required: false
     default: ""
   post-pr-comment:
@@ -85,12 +85,29 @@ runs:
       run: |
         set -euo pipefail
 
+        if ! command -v node >/dev/null 2>&1; then
+          echo "::error::Node.js >= 22 is required by wireseam. Add actions/setup-node@v4 with node-version: '24' before this step."
+          echo "exit-code=2" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
+        if ! [[ "$NODE_MAJOR" =~ ^[0-9]+$ ]] || [ "$NODE_MAJOR" -lt 22 ]; then
+          echo "::error::wireseam requires Node.js >= 22 (found $(node -v)). Add actions/setup-node@v4 with node-version: '24' before this step."
+          echo "exit-code=2" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
         if [ -f "$GITHUB_ACTION_PATH/dist/cli.js" ]; then
           CMD=(node "$GITHUB_ACTION_PATH/dist/cli.js")
         elif [ -n "$INPUT_PACKAGE_SPEC" ]; then
           CMD=(npx --yes "$INPUT_PACKAGE_SPEC")
         else
-          CMD=(npx --yes wireseam)
+          ACTION_VERSION="$(node --input-type=module -e 'import fs from "node:fs"; import path from "node:path"; console.log(JSON.parse(fs.readFileSync(path.join(process.env.GITHUB_ACTION_PATH, "package.json"), "utf8")).version);' 2>/dev/null || true)"
+          if [[ "$ACTION_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            CMD=(npx --yes "wireseam@${ACTION_VERSION}")
+          else
+            CMD=(npx --yes wireseam)
+          fi
         fi
 
         if [ "$INPUT_COMMAND" = "demo" ]; then
@@ -142,6 +159,11 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
       run: |
         set -euo pipefail
+        if ! command -v node >/dev/null 2>&1; then
+          echo "::warning::Node.js not found; skipping summary and PR comment."
+          echo "verdict=ERROR" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
         node "$GITHUB_ACTION_PATH/scripts/action-comment.mjs"
 
     - name: Enforce wireseam verdict
