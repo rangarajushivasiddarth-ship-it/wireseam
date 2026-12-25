@@ -1,0 +1,55 @@
+{
+  "name": "wireseam",
+  "version": "0.1.0",
+  "description": "Zero-dependency runtime verifier for HTTP race conditions, HMAC webhook replays, and cross-tenant IDOR bugs",
+  "type": "module",
+  "license": "MIT",
+  "author": "Rangaraju Shiva Siddarth",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "wireseam": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "verify": "node scripts/verify-build.mjs",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rangarajushivasiddarth-ship-it/wireseam.git"
+  },
+  "homepage": "https://github.com/rangarajushivasiddarth-ship-it/wireseam#readme",
+  "bugs": {
+    "url": "https://github.com/rangarajushivasiddarth-ship-it/wireseam/issues"
+  },
+  "keywords": [
+    "security",
+    "race-condition",
+    "toctou",
+    "webhook",
+    "hmac",
+    "idor",
+    "multi-tenant",
+    "mcp",
+    "ci",
+    "zero-dependency"
+  ]
+}

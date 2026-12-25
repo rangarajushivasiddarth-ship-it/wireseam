@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dev dependencies
+        run: npm ci
+
+      - name: Build TypeScript
+        run: npm run build
+
+      - name: Check build hygiene
+        run: npm run verify
+
+      - name: Check action helper syntax
+        run: node --check scripts/action-comment.mjs
+
+      - name: Run unit and integration tests
+        run: npm test
+
+      - name: Verify Linux shebang execution
+        run: |
+          set -euo pipefail
+          chmod +x dist/cli.js
+          ./dist/cli.js demo --mode fixed --no-files
+          set +e
+          ./dist/cli.js demo --mode vulnerable --no-files
+          VULN_EXIT=$?
+          set -e
+          if [ "$VULN_EXIT" -ne 1 ]; then
+            echo "::error::Expected exit code 1 from vulnerable demo, got $VULN_EXIT"
+            exit 1
+          fi
+
+      - name: Run local composite action (fixed demo)
+        uses: ./
+        with:
+          command: demo
+          demo-mode: fixed
+          post-pr-comment: "false"
+          json-path: ci-wireseam-receipt.json
+          html-path: ci-wireseam-report.html
+
+      - name: Verify receipt fingerprint from action output
+        run: node dist/cli.js replay ci-wireseam-receipt.json
+
+      - name: Inspect npm tarball contents
+        run: npm pack --dry-run

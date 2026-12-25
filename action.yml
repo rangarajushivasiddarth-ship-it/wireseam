@@ -1,0 +1,157 @@
+name: "wireseam"
+description: "Verify HTTP race conditions, HMAC webhook replays, and cross-tenant IDOR bugs in CI."
+
+inputs:
+  command:
+    description: "Command to execute: run or demo"
+    required: false
+    default: "run"
+  demo-mode:
+    description: "Demo server mode when command is demo: vulnerable or fixed"
+    required: false
+    default: "fixed"
+  config:
+    description: "Path to wireseam.config.json when command is run"
+    required: false
+    default: "wireseam.config.json"
+  check:
+    description: "Optional single check id to run"
+    required: false
+    default: ""
+  concurrency:
+    description: "Optional concurrency override for race checks"
+    required: false
+    default: ""
+  allow-remote:
+    description: "Explicit opt-in for non-loopback targets (true or false)"
+    required: false
+    default: "false"
+  allow-private:
+    description: "Explicit opt-in for private network targets (true or false)"
+    required: false
+    default: "false"
+  json-path:
+    description: "Output path for the JSON receipt"
+    required: false
+    default: "wireseam-receipt.json"
+  html-path:
+    description: "Output path for the offline HTML report"
+    required: false
+    default: "wireseam-report.html"
+  package-spec:
+    description: "Optional npm package spec when running outside the wireseam repo (for example wireseam@0.1.0)"
+    required: false
+    default: ""
+  post-pr-comment:
+    description: "Create or update a single marked PR comment with the run summary"
+    required: false
+    default: "true"
+  github-token:
+    description: "GitHub token used to post or update PR comments"
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  verdict:
+    description: "Overall receipt verdict (PASS, FAIL, WARN, or ERROR)"
+    value: ${{ steps.report.outputs.verdict }}
+  exit-code:
+    description: "Process exit code (0 = PASS, 1 = FAIL, 2 = WARN/ERROR)"
+    value: ${{ steps.exec.outputs.exit-code }}
+  json-path:
+    description: "Path to generated JSON receipt"
+    value: ${{ inputs.json-path }}
+  html-path:
+    description: "Path to generated HTML report"
+    value: ${{ inputs.html-path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run wireseam
+      id: exec
+      shell: bash
+      env:
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_DEMO_MODE: ${{ inputs.demo-mode }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_CHECK: ${{ inputs.check }}
+        INPUT_CONCURRENCY: ${{ inputs.concurrency }}
+        INPUT_ALLOW_REMOTE: ${{ inputs.allow-remote }}
+        INPUT_ALLOW_PRIVATE: ${{ inputs.allow-private }}
+        INPUT_JSON_PATH: ${{ inputs.json-path }}
+        INPUT_HTML_PATH: ${{ inputs.html-path }}
+        INPUT_PACKAGE_SPEC: ${{ inputs.package-spec }}
+      run: |
+        set -euo pipefail
+
+        if [ -f "$GITHUB_ACTION_PATH/dist/cli.js" ]; then
+          CMD=(node "$GITHUB_ACTION_PATH/dist/cli.js")
+        elif [ -n "$INPUT_PACKAGE_SPEC" ]; then
+          CMD=(npx --yes "$INPUT_PACKAGE_SPEC")
+        else
+          CMD=(npx --yes wireseam)
+        fi
+
+        if [ "$INPUT_COMMAND" = "demo" ]; then
+          if [ "$INPUT_DEMO_MODE" != "vulnerable" ] && [ "$INPUT_DEMO_MODE" != "fixed" ]; then
+            echo "::error::Invalid demo-mode '$INPUT_DEMO_MODE' (expected 'vulnerable' or 'fixed')."
+            echo "exit-code=2" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          CMD+=(demo --mode "$INPUT_DEMO_MODE" --json "$INPUT_JSON_PATH" --html "$INPUT_HTML_PATH")
+        elif [ "$INPUT_COMMAND" = "run" ]; then
+          CMD+=(run --config "$INPUT_CONFIG" --json "$INPUT_JSON_PATH" --html "$INPUT_HTML_PATH")
+          if [ -n "$INPUT_CHECK" ]; then
+            CMD+=(--check "$INPUT_CHECK")
+          fi
+          if [ -n "$INPUT_CONCURRENCY" ]; then
+            if ! [[ "$INPUT_CONCURRENCY" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::Invalid concurrency '$INPUT_CONCURRENCY' (expected a positive integer)."
+              echo "exit-code=2" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            CMD+=(--concurrency "$INPUT_CONCURRENCY")
+          fi
+          if [ "$INPUT_ALLOW_REMOTE" = "true" ]; then
+            CMD+=(--allow-remote)
+          fi
+          if [ "$INPUT_ALLOW_PRIVATE" = "true" ]; then
+            CMD+=(--allow-private)
+          fi
+        else
+          echo "::error::Invalid command '$INPUT_COMMAND' (expected 'run' or 'demo')."
+          echo "exit-code=2" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        set +e
+        "${CMD[@]}"
+        EXIT_CODE=$?
+        set -e
+
+        echo "exit-code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+
+    - name: Publish summary and PR comment
+      id: report
+      if: always()
+      shell: bash
+      env:
+        RECEIPT_PATH: ${{ inputs.json-path }}
+        POST_PR_COMMENT: ${{ inputs.post-pr-comment }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -euo pipefail
+        node "$GITHUB_ACTION_PATH/scripts/action-comment.mjs"
+
+    - name: Enforce wireseam verdict
+      if: always()
+      shell: bash
+      env:
+        EXIT_CODE: ${{ steps.exec.outputs.exit-code }}
+      run: |
+        set -euo pipefail
+        CODE="${EXIT_CODE:-2}"
+        if [ "$CODE" -ne 0 ]; then
+          exit "$CODE"
+        fi
