@@ -9,7 +9,7 @@
     "node": ">=22"
   },
   "bin": {
-    "wireseam": "./dist/cli.js"
+    "wireseam": "dist/cli.js"
   },
   "exports": {
     ".": {
