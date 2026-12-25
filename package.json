@@ -1,6 +1,6 @@
 {
   "name": "wireseam",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Zero-dependency runtime verifier for HTTP race conditions, HMAC webhook replays, and cross-tenant IDOR bugs",
   "type": "module",
   "license": "MIT",

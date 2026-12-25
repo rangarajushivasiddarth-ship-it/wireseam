@@ -655,7 +655,7 @@ function writeJsonLine(payload: JsonRpcResponse): void {
 }
 
 export async function startMcpServer(toolVersion: string): Promise<void> {
-  process.stderr.write(`wireseam mcp v${toolVersion} ready on stdio\n`);
+  process.stderr.write(`wireseam mcp v${toolVersion} ready on stdio (use "wireseam mcp --print-config" for Claude/Cursor JSON)\n`);
 
   const rl = readline.createInterface({
     input: process.stdin,

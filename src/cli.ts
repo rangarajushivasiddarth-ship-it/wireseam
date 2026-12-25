@@ -454,7 +454,19 @@ async function main(argv: string[]): Promise<number> {
     case "init":
       return handleInit(parsed.flags);
     case "mcp":
-      await startMcpServer(toolVersion);
+      if (process.argv.includes("--print-config") || process.argv.includes("--config")) {
+      const cfg = {
+        mcpServers: {
+          wireseam: {
+            command: "wireseam",
+            args: ["mcp"],
+          },
+        },
+      };
+      process.stdout.write(`${JSON.stringify(cfg, null, 2)}\n`);
+      return 0;
+    }
+    await startMcpServer(toolVersion);
       return 0;
     default:
       process.stderr.write(`wireseam error: unknown command "${parsed.command}"\n`);
