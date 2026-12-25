@@ -83,8 +83,10 @@ const BORDER_DIM: Rgb = [58, 72, 92];
 
 function useColor(): boolean {
   if (process.env["NO_COLOR"] !== undefined) return false;
-  if (process.env["FORCE_COLOR"] === "0") return false;
+  const force = process.env["FORCE_COLOR"];
+  if (force === "0" || force === "false") return false;
   if (process.env["TERM"] === "dumb") return false;
+  if (force !== undefined && force !== "") return true;
   return Boolean(process.stdout.isTTY);
 }
 
@@ -103,21 +105,21 @@ function makeStyle(enabled: boolean) {
     border: (t: string): string => rgb(BORDER_DIM, t, enabled),
     accent: (t: string): string => rgb(ACCENT_CYAN, t, enabled),
     accentBright: (t: string): string => rgb(ACCENT_BRIGHT, t, enabled),
-    red: (t: string): string => wrap("1;91", t),
-    yellow: (t: string): string => wrap("1;93", t),
+    fail: (t: string): string => wrap("1;38;2;139;92;246", t),
+    warn: (t: string): string => wrap("1;38;2;129;140;248", t),
     pill: (verdict: Verdict): string => {
       if (!enabled) return `[${verdict}]`;
       const label = ` ${verdict} `;
       if (verdict === "PASS") return wrap("1;38;2;0;0;0;48;2;34;211;238", label);
-      if (verdict === "FAIL") return wrap("1;38;2;255;255;255;48;2;220;38;38", label);
-      return wrap("1;38;2;0;0;0;48;2;234;179;8", label);
+      if (verdict === "FAIL") return wrap("1;38;2;255;255;255;48;2;109;40;217", label);
+      return wrap("1;38;2;0;0;0;48;2;129;140;248", label);
     },
     tag: (verdict: Verdict): string => {
       const padded = verdict.padEnd(5);
       if (!enabled) return padded;
       if (verdict === "PASS") return `${ESC}[1;38;2;34;211;238m${padded}${ESC}[0m`;
-      if (verdict === "FAIL") return `${ESC}[1;38;2;248;113;113m${padded}${ESC}[0m`;
-      return `${ESC}[1;38;2;250;204;21m${padded}${ESC}[0m`;
+      if (verdict === "FAIL") return `${ESC}[1;38;2;139;92;246m${padded}${ESC}[0m`;
+      return `${ESC}[1;38;2;129;140;248m${padded}${ESC}[0m`;
     },
   };
 }
@@ -308,7 +310,7 @@ export function renderReceiptOutput(
   const subLeft = `  ${s.white(truncateText(receipt.project, maxProjectLen))}`;
 
   const headerBorderFn =
-    receipt.verdict === "FAIL" ? s.red : receipt.verdict === "PASS" ? s.accent : s.yellow;
+    receipt.verdict === "FAIL" ? s.fail : receipt.verdict === "PASS" ? s.accent : s.warn;
 
   const headerLines = [
     splitLine(topLeft, topRight, BOX_INNER_WIDTH),
@@ -337,7 +339,7 @@ export function renderReceiptOutput(
   }
 
   if (receipt.warnings.length > 0) {
-    lines.push(`  ${s.yellow("WARNINGS")}`);
+    lines.push(`  ${s.warn("WARNINGS")}`);
     for (const warning of receipt.warnings) {
       lines.push(`  ${s.dim("-")} ${warning}`);
     }
@@ -363,10 +365,10 @@ export function renderReplayOutput(params: {
   const badge = params.valid ? s.pill("PASS") : s.pill("FAIL");
   const statusText = params.valid
     ? s.accentBright("VALID")
-    : s.red("MISMATCH (receipt may have been modified)");
+    : s.fail("MISMATCH (receipt may have been modified)");
 
   const topLeft = `${s.accentBright("◆")} ${s.bold("WIRESEAM")} ${s.dim("receipt check")}`;
-  const headerBorderFn = params.valid ? s.accent : s.red;
+  const headerBorderFn = params.valid ? s.accent : s.fail;
   const headerBox = roundedBox([splitLine(topLeft, badge, BOX_INNER_WIDTH)], BOX_INNER_WIDTH, headerBorderFn);
 
   const lines: string[] = [

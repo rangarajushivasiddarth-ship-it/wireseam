@@ -200,12 +200,15 @@ export async function runRaceCheck(
 
   const validResponses = allResponses.filter((r) => r.statusCode > 0);
   if (validResponses.length === 0) {
+    const detail = firstError ?? allResponses.find((r) => r.error)?.error;
     return {
       checkId: check.id,
       kind: "race",
       name: check.name,
       verdict: "ERROR",
-      summary: "All requests failed with transport errors (0 HTTP responses received)",
+      summary: detail
+        ? `All requests failed with transport errors (0 HTTP responses received): ${detail}`
+        : "All requests failed with transport errors (0 HTTP responses received)",
       evidence,
       barrierReleaseSpreadMs: maxSpreadMs,
       statusHistogram: histogram,

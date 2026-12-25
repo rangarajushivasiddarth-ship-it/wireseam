@@ -208,9 +208,9 @@ export function renderReceiptHtml(receipt: Receipt): string {
       --muted: #8a8a8a;
       --line: #222222;
       --line-strong: #444444;
-      --fail: #ff4d4d;
-      --warn: #e6b800;
-      --pass: #ffffff;
+      --fail: #8b5cf6;
+      --warn: #818cf8;
+      --pass: #22d3ee;
     }
     * { box-sizing: border-box; }
     body {

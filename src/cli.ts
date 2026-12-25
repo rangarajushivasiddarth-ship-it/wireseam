@@ -139,8 +139,83 @@ function resolveReceiptPaths(flags: Map<string, string | true>): {
   };
 }
 
+function assertValidCheckConfig(check: unknown, index: number): void {
+  const label = `checks[${index}]`;
+  if (check === null || typeof check !== "object" || Array.isArray(check)) {
+    throw new Error(`${label} must be a JSON object`);
+  }
+  const c = check as Record<string, unknown>;
+  const isNonEmptyStr = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
+  const isObj = (v: unknown): v is Record<string, unknown> =>
+    v !== null && typeof v === "object" && !Array.isArray(v);
+  const isStrMap = (v: unknown): boolean =>
+    isObj(v) && Object.values(v).every((x) => typeof x === "string");
+
+  if (!isNonEmptyStr(c["id"])) {
+    throw new Error(`${label}.id must be a non-empty string`);
+  }
+  const kind = c["kind"];
+  if (kind !== "race" && kind !== "webhook-replay" && kind !== "tenant-idor") {
+    throw new Error(`${label}.kind must be "race", "webhook-replay", or "tenant-idor"`);
+  }
+
+  if (kind === "race") {
+    if (!isObj(c["request"]) || !isNonEmptyStr(c["request"]["url"])) {
+      throw new Error(`${label} (race) requires request.url as a non-empty string`);
+    }
+    if (typeof c["concurrency"] !== "number" || !Number.isFinite(c["concurrency"]) || c["concurrency"] < 1) {
+      throw new Error(`${label} (race) requires concurrency >= 1`);
+    }
+    if (c["waves"] !== undefined && (typeof c["waves"] !== "number" || !Number.isFinite(c["waves"]) || c["waves"] < 1)) {
+      throw new Error(`${label} (race) waves must be a number >= 1`);
+    }
+    if (c["beforeWave"] !== undefined && (!isObj(c["beforeWave"]) || !isNonEmptyStr(c["beforeWave"]["url"]))) {
+      throw new Error(`${label} (race) beforeWave.url must be a non-empty string`);
+    }
+    if (c["afterWave"] !== undefined && (!isObj(c["afterWave"]) || !isNonEmptyStr(c["afterWave"]["url"]))) {
+      throw new Error(`${label} (race) afterWave.url must be a non-empty string`);
+    }
+    if (c["expect"] !== undefined && !isObj(c["expect"])) {
+      throw new Error(`${label} (race) expect must be a JSON object`);
+    }
+    return;
+  }
+
+  if (kind === "webhook-replay") {
+    if (!isNonEmptyStr(c["url"])) {
+      throw new Error(`${label} (webhook-replay) requires top-level "url" as a non-empty string (not request.url)`);
+    }
+    if (!isNonEmptyStr(c["secretEnvVar"])) {
+      throw new Error(`${label} (webhook-replay) requires "secretEnvVar" as a non-empty string`);
+    }
+    if (!isNonEmptyStr(c["signatureHeader"])) {
+      throw new Error(`${label} (webhook-replay) requires "signatureHeader" as a non-empty string`);
+    }
+    if (!Array.isArray(c["payloads"]) || c["payloads"].length === 0) {
+      throw new Error(`${label} (webhook-replay) requires a non-empty "payloads" array`);
+    }
+    for (let j = 0; j < c["payloads"].length; j++) {
+      const p = c["payloads"][j];
+      if (!isObj(p) || !isNonEmptyStr(p["label"]) || typeof p["body"] !== "string") {
+        throw new Error(`${label}.payloads[${j}] requires non-empty string "label" and string "body"`);
+      }
+    }
+    return;
+  }
+
+  if (!isObj(c["request"]) || !isNonEmptyStr(c["request"]["url"])) {
+    throw new Error(`${label} (tenant-idor) requires request.url as a non-empty string`);
+  }
+  if (!isStrMap(c["tenantAHeaders"]) || !isStrMap(c["tenantBHeaders"])) {
+    throw new Error(`${label} (tenant-idor) requires tenantAHeaders and tenantBHeaders string maps`);
+  }
+  if (!Array.isArray(c["canaryStrings"]) || !c["canaryStrings"].every((s) => typeof s === "string")) {
+    throw new Error(`${label} (tenant-idor) requires canaryStrings as an array of strings`);
+  }
+}
+
 function resolveWithBase(rawUrl: string, baseUrl: string | undefined): string {
-  if (baseUrl && rawUrl.startsWith("/")) {
+  if (baseUrl && typeof rawUrl === "string" && rawUrl.startsWith("/")) {
     return new URL(rawUrl, baseUrl).toString();
   }
   return rawUrl;
@@ -192,6 +267,9 @@ function loadConfig(filePath: string): WireseamConfig {
   }
   if (!Array.isArray(obj["checks"]) || obj["checks"].length === 0) {
     throw new Error(`Config "checks" must be a non-empty array`);
+  }
+  for (let i = 0; i < obj["checks"].length; i++) {
+    assertValidCheckConfig(obj["checks"][i], i);
   }
 
   for (const item of obj["checks"]) {

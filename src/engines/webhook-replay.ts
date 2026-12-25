@@ -185,7 +185,12 @@ export async function runWebhookReplayCheck(
       kind: "webhook-replay",
       name: check.name,
       verdict: "ERROR",
-      summary: "All webhook deliveries failed with transport errors",
+      summary: (() => {
+        const detail = allResponses.find((r) => r.error)?.error;
+        return detail
+          ? `All webhook deliveries failed with transport errors: ${detail}`
+          : "All webhook deliveries failed with transport errors";
+      })(),
       evidence,
       barrierReleaseSpreadMs: maxSpreadMs,
       statusHistogram: histogram,
