@@ -147,7 +147,7 @@ function loadConfig(filePath: string): WireseamConfig {
   }
   let raw: unknown;
   try {
-    raw = JSON.parse(fs.readFileSync(fullPath, "utf8"));
+    raw = JSON.parse(fs.readFileSync(fullPath, "utf8").replace(/^\uFEFF/, ""));
   } catch (err) {
     throw new Error(`Invalid JSON in ${fullPath}: ${err instanceof Error ? err.message : String(err)}`);
   }
