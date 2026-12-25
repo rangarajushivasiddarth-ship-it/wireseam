@@ -1,0 +1,205 @@
+import type { HttpMethod, RaceCheckConfig, WireseamConfig } from "./types.js";
+
+export interface ImportOptions {
+  project: string;
+  concurrency?: number;
+  maxSuccessStatuses?: number;
+}
+
+const VALID_METHODS = new Set<HttpMethod>(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]);
+const STATIC_ASSET_RE = /\.(?:css|js|mjs|map|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|otf)(?:\?|$)/i;
+
+function slugify(value: string): string {
+  const cleaned = value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return cleaned || "imported-check";
+}
+
+function redactAuthHeaders(rawHeaders: Array<{ name: string; value: string }>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const h of rawHeaders) {
+    const name = h.name.trim();
+    if (!name || name.startsWith(":")) continue;
+    const lower = name.toLowerCase();
+    if (lower === "authorization") {
+      const scheme = h.value.trim().split(/\s+/)[0] ?? "";
+      out[name] = scheme.toLowerCase() === "bearer" ? "Bearer ${API_TOKEN}" : "${API_TOKEN}";
+      continue;
+    }
+    if (lower === "cookie") {
+      out[name] = "${API_COOKIE}";
+      continue;
+    }
+    if (lower === "x-api-key" || lower === "api-key") {
+      out[name] = "${API_KEY}";
+      continue;
+    }
+    if (lower === "content-type" || lower === "accept") {
+      out[name] = h.value;
+    }
+  }
+  return out;
+}
+
+export function buildConfigFromOpenApi(rawText: string, options: ImportOptions): WireseamConfig {
+  const spec = JSON.parse(rawText.replace(/^\uFEFF/, "")) as Record<string, unknown>;
+  if (!spec || typeof spec !== "object" || !spec.paths || typeof spec.paths !== "object") {
+    throw new Error("Invalid OpenAPI/Swagger JSON: missing paths object");
+  }
+
+  let baseUrl: string | undefined;
+  if (Array.isArray(spec.servers) && spec.servers.length > 0) {
+    const first = spec.servers[0] as { url?: unknown };
+    if (typeof first?.url === "string" && /^https?:\/\//i.test(first.url)) {
+      baseUrl = first.url.replace(/\/+$/, "");
+    }
+  } else if (typeof spec.host === "string") {
+    const schemes = Array.isArray(spec.schemes) ? spec.schemes : ["https"];
+    const basePath = typeof spec.basePath === "string" ? spec.basePath : "";
+    baseUrl = `${String(schemes[0] ?? "https")}://${spec.host}${basePath}`.replace(/\/+$/, "");
+  }
+
+  const paths = spec.paths as Record<string, Record<string, unknown>>;
+  const concurrency = options.concurrency ?? 8;
+  const maxSuccess = options.maxSuccessStatuses ?? 1;
+  const checks: RaceCheckConfig[] = [];
+  const usedIds = new Set<string>();
+
+  for (const [routePath, pathItem] of Object.entries(paths)) {
+    if (!pathItem || typeof pathItem !== "object") continue;
+    for (const [methodKey, op] of Object.entries(pathItem)) {
+      const upper = methodKey.toUpperCase() as HttpMethod;
+      if (!VALID_METHODS.has(upper)) continue;
+
+      const opObj = op && typeof op === "object" ? (op as Record<string, unknown>) : {};
+      const hasAuth = Array.isArray(opObj.security)
+        ? opObj.security.length > 0
+        : Array.isArray(spec.security) && spec.security.length > 0;
+      const headers: Record<string, string> = {};
+      if (hasAuth) headers["Authorization"] = "Bearer ${API_TOKEN}";
+      if (upper === "POST" || upper === "PUT" || upper === "PATCH") {
+        headers["Content-Type"] = "application/json";
+      }
+
+      const rawId =
+        typeof opObj.operationId === "string" && opObj.operationId.trim()
+          ? opObj.operationId
+          : `${upper}-${routePath}`;
+      let id = slugify(rawId);
+      let n = 2;
+      while (usedIds.has(id)) {
+        id = `${slugify(rawId)}-${n++}`;
+      }
+      usedIds.add(id);
+
+      const url = baseUrl ? routePath : `http://127.0.0.1:3000${routePath}`;
+      checks.push({
+        id,
+        kind: "race",
+        name: typeof opObj.summary === "string" && opObj.summary.trim()
+          ? opObj.summary.trim()
+          : `${upper} ${routePath}`,
+        request: {
+          method: upper,
+          url,
+          ...(Object.keys(headers).length > 0 ? { headers } : {}),
+        },
+        concurrency,
+        waves: 1,
+        expect: { maxSuccessStatuses: maxSuccess },
+      });
+    }
+  }
+
+  if (checks.length === 0) {
+    throw new Error("OpenAPI spec contains no supported HTTP operations");
+  }
+
+  return {
+    schemaVersion: 1,
+    project: options.project,
+    ...(baseUrl ? { baseUrl } : {}),
+    checks,
+  };
+}
+
+export function buildConfigFromHar(rawText: string, options: ImportOptions): WireseamConfig {
+  const har = JSON.parse(rawText.replace(/^\uFEFF/, "")) as {
+    log?: {
+      entries?: Array<{
+        request?: {
+          method?: string;
+          url?: string;
+          headers?: Array<{ name: string; value: string }>;
+          postData?: { text?: string };
+        };
+      }>;
+    };
+  };
+
+  const entries = har?.log?.entries;
+  if (!Array.isArray(entries) || entries.length === 0) {
+    throw new Error("Invalid HAR file: missing log.entries array");
+  }
+
+  const concurrency = options.concurrency ?? 8;
+  const maxSuccess = options.maxSuccessStatuses ?? 1;
+  const checks: RaceCheckConfig[] = [];
+  const usedIds = new Set<string>();
+  const seenKey = new Set<string>();
+
+  for (const entry of entries) {
+    const req = entry?.request;
+    if (!req || typeof req.method !== "string" || typeof req.url !== "string") continue;
+    const upper = req.method.toUpperCase() as HttpMethod;
+    if (!VALID_METHODS.has(upper) || STATIC_ASSET_RE.test(req.url)) continue;
+
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(req.url);
+    } catch {
+      continue;
+    }
+
+    const dedupeKey = `${upper} ${parsedUrl.origin}${parsedUrl.pathname}`;
+    if (seenKey.has(dedupeKey)) continue;
+    seenKey.add(dedupeKey);
+
+    const headers = redactAuthHeaders(Array.isArray(req.headers) ? req.headers : []);
+    let id = slugify(`${upper}-${parsedUrl.pathname}`);
+    let n = 2;
+    while (usedIds.has(id)) {
+      id = `${slugify(`${upper}-${parsedUrl.pathname}`)}-${n++}`;
+    }
+    usedIds.add(id);
+
+    checks.push({
+      id,
+      kind: "race",
+      name: `${upper} ${parsedUrl.pathname}`,
+      request: {
+        method: upper,
+        url: req.url,
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
+        ...(typeof req.postData?.text === "string" && req.postData.text.length > 0
+          ? { body: req.postData.text }
+          : {}),
+      },
+      concurrency,
+      waves: 1,
+      expect: { maxSuccessStatuses: maxSuccess },
+    });
+  }
+
+  if (checks.length === 0) {
+    throw new Error("HAR file contains no importable API requests");
+  }
+
+  return {
+    schemaVersion: 1,
+    project: options.project,
+    checks,
+  };
+}

@@ -89,6 +89,7 @@ export interface WebhookReplayConfig {
   name: string;
   url: string;
   secretEnvVar: string;
+  preset?: "stripe" | "razorpay" | "github" | "shopify";
   signatureHeader: string;
   signaturePrefix?: string;
   signatureFormat?: "hex" | "base64";

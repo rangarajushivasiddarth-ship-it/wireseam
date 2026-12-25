@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { validateConcurrency } from "../safety.js";
+import { formatPresetSignature, resolveWebhookSigningConfig } from "../webhook-presets.js";
 import type {
   Finding,
   RawHttpResponse,
@@ -79,24 +80,36 @@ export async function runWebhookReplayCheck(
     };
   }
 
-  const algorithm = check.algorithm ?? "sha256";
-  const format = check.signatureFormat ?? "hex";
-  const prefix = check.signaturePrefix ?? "";
+  let signing;
+  try {
+    signing = resolveWebhookSigningConfig(check);
+  } catch (err) {
+    return {
+      checkId: check.id,
+      kind: "webhook-replay",
+      name: check.name,
+      verdict: "ERROR",
+      summary: err instanceof Error ? err.message : String(err),
+      evidence: [],
+      statusHistogram: {},
+    };
+  }
   const maxSuccess = check.expect.maxSuccessStatuses ?? 1;
   const extraSecrets: string[] = [secret];
 
   const buildSignedRequest = (body: string): { spec: WireRequestSpec; signature: string } => {
     const rawBytes = Buffer.from(body, "utf8");
-    const ts = check.timestampHeader ? String(Math.floor(Date.now() / 1000)) : undefined;
-    const signature = signWebhookPayload(rawBytes, secret, algorithm, format, prefix, ts);
+    const needsTs = Boolean(signing.timestampHeader || signing.includeTimestampInHeader);
+    const ts = needsTs ? String(Math.floor(Date.now() / 1000)) : undefined;
+    const signature = formatPresetSignature(rawBytes, secret, signing, ts);
     extraSecrets.push(signature);
 
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
-      [check.signatureHeader]: signature,
+      [signing.signatureHeader]: signature,
     };
-    if (check.timestampHeader && ts !== undefined) {
-      headers[check.timestampHeader] = ts;
+    if (signing.timestampHeader && ts !== undefined) {
+      headers[signing.timestampHeader] = ts;
     }
 
     return {

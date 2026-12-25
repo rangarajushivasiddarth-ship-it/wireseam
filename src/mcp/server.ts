@@ -11,7 +11,7 @@ import { runWebhookReplayCheck } from "../engines/webhook-replay.js";
 import { buildReceipt, verifyReceiptFingerprint } from "../receipt.js";
 import { redactText } from "../redaction.js";
 import { DEFAULT_SAFETY_POLICY } from "../safety.js";
-import { H1LastByteTransport } from "../transports/raw-http.js";
+import { H2SinglePacketTransport } from "../transports/http2-single-packet.js";
 import type {
   CheckConfig,
   Finding,
@@ -300,7 +300,7 @@ async function runChecksToReceipt(params: {
   policy: SafetyPolicy;
   warnings?: string[];
 }): Promise<Receipt> {
-  const transport = new H1LastByteTransport();
+  const transport = new H2SinglePacketTransport();
   const startedAtIso = new Date().toISOString();
   const findings: Finding[] = [];
 

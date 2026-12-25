@@ -12,7 +12,9 @@ import { startMcpServer } from "./mcp/server.js";
 import { buildReceipt, verifyReceiptFingerprint, writeReceiptFiles } from "./receipt.js";
 import { redactUrl } from "./redaction.js";
 import { DEFAULT_SAFETY_POLICY } from "./safety.js";
-import { H1LastByteTransport } from "./transports/raw-http.js";
+import { renderReceiptSarif } from "./sarif.js";
+import { buildConfigFromHar, buildConfigFromOpenApi } from "./importers.js";
+import { H2SinglePacketTransport } from "./transports/http2-single-packet.js";
 import type { CheckConfig, Finding, Receipt, SafetyPolicy, WireseamConfig } from "./types.js";
 import {
   renderReceiptOutput,
@@ -31,10 +33,13 @@ const VALUE_FLAGS = new Set([
   "--max-concurrency",
   "--json",
   "--html",
+  "--sarif",
   "--out-dir",
   "--out",
   "--from-curl",
   "--from-curl-file",
+  "--from-openapi",
+  "--from-har",
   "--project",
   "--id",
   "--name",
@@ -192,7 +197,7 @@ async function executeChecks(params: {
   flags: Map<string, string | true>;
   warnings?: string[];
 }): Promise<number> {
-  const transport = new H1LastByteTransport();
+  const transport = new H2SinglePacketTransport();
   const startedAtIso = new Date().toISOString();
   const findings: Finding[] = [];
 
@@ -220,6 +225,14 @@ async function executeChecks(params: {
   if (!noFiles) {
     written = resolveReceiptPaths(params.flags);
     writeReceiptFiles(receipt, written);
+  }
+
+  const sarifFlag = getStringFlag(params.flags, "--sarif");
+  if (sarifFlag) {
+    const sarifPath = path.resolve(sarifFlag);
+    fs.mkdirSync(path.dirname(sarifPath), { recursive: true });
+    fs.writeFileSync(sarifPath, JSON.stringify(renderReceiptSarif(receipt), null, 2) + "\n", "utf8");
+    process.stdout.write(`  SARIF    ${sarifPath}\n`);
   }
 
   process.stdout.write(renderReceiptOutput(receipt, written));
@@ -341,32 +354,51 @@ function handleReplay(positionals: string[]): number {
 function handleInit(flags: Map<string, string | true>): number {
   const curlInline = getStringFlag(flags, "--from-curl");
   const curlFile = getStringFlag(flags, "--from-curl-file");
-  if (!curlInline && !curlFile) {
-    throw new Error('Provide --from-curl "<command>" or --from-curl-file <path>');
+  const openapiFile = getStringFlag(flags, "--from-openapi");
+  const harFile = getStringFlag(flags, "--from-har");
+
+  const sources = [curlInline, curlFile, openapiFile, harFile].filter(Boolean);
+  if (sources.length === 0) {
+    throw new Error('Provide one of --from-curl "<cmd>", --from-curl-file <path>, --from-openapi <path>, or --from-har <path>');
   }
-  if (curlInline && curlFile) {
-    throw new Error("Use either --from-curl or --from-curl-file, not both");
+  if (sources.length > 1) {
+    throw new Error("Use only one input source flag at a time");
   }
 
-  const rawCurl = curlFile ? fs.readFileSync(path.resolve(curlFile), "utf8") : (curlInline ?? "");
   const outPath = path.resolve(getStringFlag(flags, "--out") ?? "wireseam.config.json");
   const project = getStringFlag(flags, "--project") ?? path.basename(process.cwd());
   const checkId = getStringFlag(flags, "--id");
   const checkName = getStringFlag(flags, "--name");
   const concurrencyRaw = getStringFlag(flags, "--concurrency");
   const maxSuccessRaw = getStringFlag(flags, "--max-success");
+  const concurrency = concurrencyRaw !== undefined ? parsePositiveInt(concurrencyRaw, "--concurrency") : undefined;
+  const maxSuccessStatuses = maxSuccessRaw !== undefined ? parsePositiveInt(maxSuccessRaw, "--max-success") : undefined;
 
-  const config = buildConfigFromCurl(rawCurl, {
-    project,
-    ...(checkId ? { checkId } : {}),
-    ...(checkName ? { checkName } : {}),
-    ...(concurrencyRaw !== undefined
-      ? { concurrency: parsePositiveInt(concurrencyRaw, "--concurrency") }
-      : {}),
-    ...(maxSuccessRaw !== undefined
-      ? { maxSuccessStatuses: parsePositiveInt(maxSuccessRaw, "--max-success") }
-      : {}),
-  });
+  let config: WireseamConfig;
+  if (openapiFile) {
+    const raw = fs.readFileSync(path.resolve(openapiFile), "utf8");
+    config = buildConfigFromOpenApi(raw, {
+      project,
+      ...(concurrency !== undefined ? { concurrency } : {}),
+      ...(maxSuccessStatuses !== undefined ? { maxSuccessStatuses } : {}),
+    });
+  } else if (harFile) {
+    const raw = fs.readFileSync(path.resolve(harFile), "utf8");
+    config = buildConfigFromHar(raw, {
+      project,
+      ...(concurrency !== undefined ? { concurrency } : {}),
+      ...(maxSuccessStatuses !== undefined ? { maxSuccessStatuses } : {}),
+    });
+  } else {
+    const rawCurl = curlFile ? fs.readFileSync(path.resolve(curlFile), "utf8") : (curlInline ?? "");
+    config = buildConfigFromCurl(rawCurl, {
+      project,
+      ...(checkId ? { checkId } : {}),
+      ...(checkName ? { checkName } : {}),
+      ...(concurrency !== undefined ? { concurrency } : {}),
+      ...(maxSuccessStatuses !== undefined ? { maxSuccessStatuses } : {}),
+    });
+  }
 
   const jsonContent = `${JSON.stringify(config, null, 2).replaceAll("\r\n", "\n")}\n`;
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
