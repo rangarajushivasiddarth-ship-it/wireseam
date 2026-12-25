@@ -2,17 +2,23 @@
 import fs from "node:fs";
 import path from "node:path";
 import { buildConfigFromCurl } from "./curl-parser.js";
-import { startMcpServer } from "./mcp/server.js";
 import { buildDemoChecks, startDemoServer } from "./demo/vuln-saas.js";
 import type { DemoMode } from "./demo/vuln-saas.js";
 import { runRaceCheck } from "./engines/race.js";
 import { runTenantIdorCheck } from "./engines/tenant-idor.js";
 import { runWebhookReplayCheck } from "./engines/webhook-replay.js";
+import { startMcpServer } from "./mcp/server.js";
 import { buildReceipt, verifyReceiptFingerprint, writeReceiptFiles } from "./receipt.js";
 import { redactUrl } from "./redaction.js";
 import { DEFAULT_SAFETY_POLICY } from "./safety.js";
 import { H1LastByteTransport } from "./transports/raw-http.js";
 import type { CheckConfig, Finding, Receipt, SafetyPolicy, WireseamConfig } from "./types.js";
+import {
+  renderReceiptOutput,
+  renderReplayOutput,
+  renderUsageFlags,
+  renderWelcomeScreen,
+} from "./ui.js";
 
 const VALID_KINDS = new Set(["race", "webhook-replay", "tenant-idor"]);
 
@@ -120,25 +126,6 @@ function parsePositiveInt(raw: string, flagName: string): number {
   return n;
 }
 
-function printUsage(): void {
-  const text = [
-    "wireseam: zero-dependency runtime verifier for races, webhook replays, and tenant IDOR",
-    "",
-    "Usage:",
-    "  wireseam demo [--mode vulnerable|fixed] [--out-dir <dir>] [--json <file>] [--html <file>] [--no-files]",
-    "  wireseam run [--config <file>] [--check <id>] [--concurrency <n>] [--max-concurrency <n>]",
-    "               [--allow-remote] [--allow-private] [--out-dir <dir>] [--json <file>] [--html <file>] [--no-files]",
-    "  wireseam replay [receipt.json]",
-    "  wireseam init (--from-curl <cmd> | --from-curl-file <file>) [--out <file>]",
-    "                [--project <name>] [--id <id>] [--name <name>] [--concurrency <n>] [--max-success <n>]",
-    "  wireseam mcp",
-    "",
-    "Exit codes: 0 = PASS, 1 = FAIL (or tampered receipt), 2 = WARN/ERROR",
-    "",
-  ].join("\n");
-  process.stdout.write(text);
-}
-
 function resolveReceiptPaths(flags: Map<string, string | true>): {
   jsonPath: string;
   htmlPath: string;
@@ -150,67 +137,6 @@ function resolveReceiptPaths(flags: Map<string, string | true>): {
     jsonPath: path.resolve(jsonFlag ?? path.join(outDir, "wireseam-receipt.json")),
     htmlPath: path.resolve(htmlFlag ?? path.join(outDir, "wireseam-report.html")),
   };
-}
-
-function formatHistogram(histogram: Record<string, number>): string {
-  const entries = Object.entries(histogram).sort(([a], [b]) => a.localeCompare(b));
-  if (entries.length === 0) return "none";
-  return entries.map(([code, count]) => `${code} x${count}`).join(", ");
-}
-
-function printReceiptSummary(
-  receipt: Receipt,
-  written?: { jsonPath: string; htmlPath: string }
-): void {
-  const passed = receipt.findings.filter((f) => f.verdict === "PASS").length;
-  const failed = receipt.findings.filter((f) => f.verdict === "FAIL").length;
-  const issues = receipt.findings.filter((f) => f.verdict === "WARN" || f.verdict === "ERROR").length;
-  const elapsedMs = Math.max(0, Date.parse(receipt.finishedAtIso) - Date.parse(receipt.startedAtIso));
-  const durationLabel = Number.isFinite(elapsedMs) ? `${elapsedMs}ms` : "n/a";
-  const maxIdLen = receipt.findings.reduce((max, f) => Math.max(max, f.checkId.length), 0);
-
-  const countParts = [`${passed} passed`, `${failed} failed`];
-  if (issues > 0) countParts.push(`${issues} warn/error`);
-
-  const lines: string[] = [];
-  lines.push(`wireseam v${receipt.toolVersion} | ${receipt.project}`);
-  lines.push(
-    `Status: ${receipt.verdict} | Exit: ${receipt.exitCode} | Checks: ${receipt.findings.length} (${countParts.join(", ")}) | Time: ${durationLabel}`
-  );
-  lines.push("");
-
-  for (const finding of receipt.findings) {
-    const verdictTag = finding.verdict.padEnd(5);
-    const idLabel = finding.checkId.padEnd(maxIdLen);
-    const totalCount = Object.values(finding.statusHistogram).reduce((a, b) => a + b, 0);
-    const httpNote =
-      finding.kind === "tenant-idor" && totalCount === 2
-        ? `${formatHistogram(finding.statusHistogram)} (1 control, 1 probe)`
-        : formatHistogram(finding.statusHistogram);
-    const spreadPart =
-      finding.barrierReleaseSpreadMs !== undefined
-        ? ` | Barrier spread: ${finding.barrierReleaseSpreadMs.toFixed(3)}ms`
-        : "";
-    lines.push(`  ${verdictTag}  ${idLabel}  ${finding.kind}`);
-    lines.push(`         ${finding.summary}`);
-    lines.push(`         HTTP: ${httpNote}${spreadPart}`);
-    lines.push("");
-  }
-
-  if (receipt.warnings.length > 0) {
-    lines.push("Warnings:");
-    for (const warning of receipt.warnings) {
-      lines.push(`  - ${warning}`);
-    }
-    lines.push("");
-  }
-
-  lines.push(`SHA-256: ${receipt.fingerprintSha256}`);
-  if (written) {
-    lines.push(`Receipt: ${written.jsonPath}`);
-    lines.push(`Report:  ${written.htmlPath}`);
-  }
-  process.stdout.write(`${lines.join("\n")}\n`);
 }
 
 function resolveWithBase(rawUrl: string, baseUrl: string | undefined): string {
@@ -322,7 +248,7 @@ async function executeChecks(params: {
     writeReceiptFiles(receipt, written);
   }
 
-  printReceiptSummary(receipt, written);
+  process.stdout.write(renderReceiptOutput(receipt, written));
   return receipt.exitCode;
 }
 
@@ -434,13 +360,7 @@ function handleReplay(positionals: string[]): number {
 
   const receipt = raw as Receipt;
   const valid = verifyReceiptFingerprint(receipt);
-  process.stdout.write(`Receipt:     ${target}\n`);
-  process.stdout.write(`Project:     ${receipt.project}\n`);
-  process.stdout.write(`Status:      ${receipt.verdict} (recorded exit ${receipt.exitCode})\n`);
-  process.stdout.write(`Window:      ${receipt.startedAtIso} to ${receipt.finishedAtIso}\n`);
-  process.stdout.write(
-    `Fingerprint: ${valid ? "VALID" : "MISMATCH (receipt may have been modified)"}\n`
-  );
+  process.stdout.write(renderReplayOutput({ target, receipt, valid }));
   return valid ? 0 : 1;
 }
 
@@ -448,7 +368,7 @@ function handleInit(flags: Map<string, string | true>): number {
   const curlInline = getStringFlag(flags, "--from-curl");
   const curlFile = getStringFlag(flags, "--from-curl-file");
   if (!curlInline && !curlFile) {
-    throw new Error("Provide --from-curl \"<command>\" or --from-curl-file <path>");
+    throw new Error('Provide --from-curl "<command>" or --from-curl-file <path>');
   }
   if (curlInline && curlFile) {
     throw new Error("Use either --from-curl or --from-curl-file, not both");
@@ -500,16 +420,19 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
 
+  if (!parsed.command) {
+    process.stdout.write(renderWelcomeScreen(toolVersion));
+    return 0;
+  }
+
   if (
-    !parsed.command ||
     parsed.command === "help" ||
     hasBoolFlag(parsed.flags, "--help") ||
     hasBoolFlag(parsed.flags, "-h")
   ) {
-    printUsage();
-    return parsed.command || hasBoolFlag(parsed.flags, "--help") || hasBoolFlag(parsed.flags, "-h")
-      ? 0
-      : 2;
+    process.stdout.write(renderWelcomeScreen(toolVersion));
+    process.stdout.write(renderUsageFlags());
+    return 0;
   }
 
   switch (parsed.command) {
@@ -525,8 +448,8 @@ async function main(argv: string[]): Promise<number> {
       await startMcpServer(toolVersion);
       return 0;
     default:
-      process.stderr.write(`Unknown command: "${parsed.command}"\n\n`);
-      printUsage();
+      process.stderr.write(`wireseam error: unknown command "${parsed.command}"\n`);
+      process.stderr.write("Run \"wireseam help\" for available commands.\n");
       return 2;
   }
 }
