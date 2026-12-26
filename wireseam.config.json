@@ -6,13 +6,14 @@
     {
       "id": "imported-race-check",
       "kind": "race",
-      "name": "GET /v1/wallet",
+      "name": "POST /v1/pay",
       "request": {
-        "method": "GET",
-        "url": "https://api.example.com/v1/wallet",
+        "method": "POST",
+        "url": "https://api.example.com/v1/pay",
         "headers": {
           "Authorization": "Bearer ${API_TOKEN}"
-        }
+        },
+        "body": "{\"amount\":100}"
       },
       "concurrency": 8,
       "waves": 1,
