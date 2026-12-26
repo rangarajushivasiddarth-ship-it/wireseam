@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { execFileSync } from "node:child_process";
 import { assertValidCheckConfig, applyBaseUrl } from "./config.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -362,7 +363,6 @@ function handleReplay(positionals: string[]): number {
 }
 
 function readClipboardText(): string {
-  const { execFileSync } = require("node:child_process") as typeof import("node:child_process");
   try {
     if (process.platform === "win32") {
       return execFileSync("powershell", ["-NoProfile", "-Command", "Get-Clipboard -Raw"], { encoding: "utf8" }).trim();
