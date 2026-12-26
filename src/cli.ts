@@ -148,7 +148,7 @@ function resolveReceiptPaths(flags: Map<string, string | true>): {
 function loadConfig(filePath: string): WireseamConfig {
   const fullPath = path.resolve(filePath);
   if (!fs.existsSync(fullPath)) {
-    throw new Error(`Config file not found: ${fullPath}`);
+    throw new Error(`Config file not found: ${fullPath}\nRun "wireseam init" to generate one.`);
   }
   let raw: unknown;
   try {
@@ -272,8 +272,8 @@ async function handleDemo(flags: Map<string, string | true>, toolVersion: string
   }
 }
 
-async function handleRun(flags: Map<string, string | true>, toolVersion: string): Promise<number> {
-  const configPath = getStringFlag(flags, "--config") ?? "wireseam.config.json";
+async function handleRun(flags: Map<string, string | true>, toolVersion: string, positionals: string[] = []): Promise<number> {
+  const configPath = getStringFlag(flags, "--config") ?? positionals[0] ?? "wireseam.config.json";
   const config = loadConfig(configPath);
   const checkFilter = getStringFlag(flags, "--check");
   const concurrencyRaw = getStringFlag(flags, "--concurrency");
@@ -327,7 +327,7 @@ async function handleRun(flags: Map<string, string | true>, toolVersion: string)
 function handleReplay(positionals: string[]): number {
   const target = path.resolve(positionals[0] ?? "wireseam-receipt.json");
   if (!fs.existsSync(target)) {
-    throw new Error(`Receipt file not found: ${target}`);
+    throw new Error(`Receipt file not found: ${target}\nRun "wireseam demo" or "wireseam run" first.`);
   }
   let raw: unknown;
   try {
@@ -404,7 +404,10 @@ function handleInit(flags: Map<string, string | true>): number {
   }
 
   const jsonContent = `${JSON.stringify(config, null, 2).replaceAll("\r\n", "\n")}\n`;
-  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  const outDir = path.dirname(outPath);
+  if (!fs.existsSync(outDir)) {
+    fs.mkdirSync(outDir, { recursive: true });
+  }
   fs.writeFileSync(outPath, jsonContent, { encoding: "utf8" });
 
   const firstCheck = config.checks[0];
@@ -448,7 +451,7 @@ async function main(argv: string[]): Promise<number> {
     case "demo":
       return handleDemo(parsed.flags, toolVersion);
     case "run":
-      return handleRun(parsed.flags, toolVersion);
+      return handleRun(parsed.flags, toolVersion, parsed.positionals);
     case "replay":
       return handleReplay(parsed.positionals);
     case "init":
@@ -468,10 +471,28 @@ async function main(argv: string[]): Promise<number> {
     }
     await startMcpServer(toolVersion);
       return 0;
-    default:
+    default: {
+      const cmd = parsed.command.toLowerCase();
+      const typoMap: Record<string, string> = {
+        inti: "init",
+        inint: "init",
+        dmeo: "demo",
+        deom: "demo",
+        rnu: "run",
+        repaly: "replay",
+        replat: "replay",
+        hlep: "help",
+        mp: "mcp",
+        mpc: "mcp",
+      };
+      const suggestion = typoMap[cmd];
       process.stderr.write(`wireseam error: unknown command "${parsed.command}"\n`);
+      if (suggestion) {
+        process.stderr.write(`Did you mean "wireseam ${suggestion}"?\n`);
+      }
       process.stderr.write("Run \"wireseam help\" for available commands.\n");
       return 2;
+    }
   }
 }
 
