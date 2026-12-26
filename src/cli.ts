@@ -34,6 +34,7 @@ const VALUE_FLAGS = new Set([
   "--json",
   "--html",
   "--sarif",
+  "--url",
   "--out-dir",
   "--out",
   "--from-curl",
@@ -239,6 +240,12 @@ async function executeChecks(params: {
     fs.writeFileSync(sarifPath, JSON.stringify(renderReceiptSarif(receipt), null, 2) + "\n", "utf8");
     process.stdout.write(`  SARIF    ${sarifPath}\n`);
   }
+  process.stdout.write(`\n  NEXT\n`);
+  if (written) {
+    process.stdout.write(`    Open report   ${written.htmlPath}\n`);
+    process.stdout.write(`    Verify hash   wireseam replay ${written.jsonPath}\n`);
+  }
+  process.stdout.write(`    Your own API  wireseam init --from-clipboard   (or --url <endpoint>)\n\n`);
   return receipt.exitCode;
 }
 
@@ -354,15 +361,42 @@ function handleReplay(positionals: string[]): number {
   return valid ? 0 : 1;
 }
 
+function readClipboardText(): string {
+  const { execFileSync } = require("node:child_process") as typeof import("node:child_process");
+  try {
+    if (process.platform === "win32") {
+      return execFileSync("powershell", ["-NoProfile", "-Command", "Get-Clipboard -Raw"], { encoding: "utf8" }).trim();
+    }
+    if (process.platform === "darwin") {
+      return execFileSync("pbpaste", [], { encoding: "utf8" }).trim();
+    }
+    return execFileSync("xclip", ["-selection", "clipboard", "-o"], { encoding: "utf8" }).trim();
+  } catch {
+    throw new Error("Could not read clipboard. Save the cURL to a file and use --from-curl-file <path> instead.");
+  }
+}
+
 function handleInit(flags: Map<string, string | true>): number {
-  const curlInline = getStringFlag(flags, "--from-curl");
+  const fromClipboard = flags.get("--from-clipboard") === true;
+  const directUrlRaw = getStringFlag(flags, "--url");
+  const curlInline =
+    getStringFlag(flags, "--from-curl") ??
+    (fromClipboard ? readClipboardText() : undefined) ??
+    (directUrlRaw ? `curl -X GET "${directUrlRaw.trim().replace(/^<|>$/g, "").trim()}" -H "Authorization: Bearer ${API_TOKEN}"` : undefined);
   const curlFile = getStringFlag(flags, "--from-curl-file");
   const openapiFile = getStringFlag(flags, "--from-openapi");
   const harFile = getStringFlag(flags, "--from-har");
 
   const sources = [curlInline, curlFile, openapiFile, harFile].filter(Boolean);
   if (sources.length === 0) {
-    throw new Error('Provide one of --from-curl "<cmd>", --from-curl-file <path>, --from-openapi <path>, or --from-har <path>');
+    throw new Error(
+      'Provide one of:\n' +
+      '  wireseam init --from-clipboard      (copy as cURL in DevTools/Postman first)\n' +
+      '  wireseam init --url <endpoint>      (quick starter config for a direct URL)\n' +
+      '  wireseam init --from-curl-file <p>  (read cURL from a text file)\n' +
+      '  wireseam init --from-openapi <p>    (import an OpenAPI spec)\n' +
+      '  wireseam init --from-har <p>        (import a browser HAR export)'
+    );
   }
   if (sources.length > 1) {
     throw new Error("Use only one input source flag at a time");
@@ -467,6 +501,13 @@ async function main(argv: string[]): Promise<number> {
         },
       };
       process.stdout.write(`${JSON.stringify(cfg, null, 2)}\n`);
+      process.stderr.write(
+        "\nAdd the JSON above to:\n" +
+        "  Claude Desktop (Windows): %APPDATA%\\Claude\\claude_desktop_config.json\n" +
+        "  Claude Desktop (macOS):   ~/Library/Application Support/Claude/claude_desktop_config.json\n" +
+        "  Cursor:                   .cursor/mcp.json\n" +
+        "  ChatGPT Web:              requires a public HTTPS MCP URL (not local stdio)\n\n"
+      );
       return 0;
     }
     await startMcpServer(toolVersion);
