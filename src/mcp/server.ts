@@ -1,3 +1,4 @@
+import http from "node:http";
 import { assertValidCheckConfig, applyBaseUrl } from "../config.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -265,7 +266,7 @@ function loadConfigForMcp(configPath: string): WireseamConfig {
   if (!fs.existsSync(fullPath)) {
     throw new Error(`Config file not found: ${fullPath}`);
   }
-  const parsed: unknown = JSON.parse(fs.readFileSync(fullPath, "utf8"));
+  const parsed: unknown = JSON.parse(fs.readFileSync(fullPath, "utf8").replace(/^\uFEFF/, ""));
   if (!isRecord(parsed)) {
     throw new Error(`Config must be a JSON object: ${fullPath}`);
   }
@@ -324,6 +325,88 @@ async function runChecksToReceipt(params: {
   });
 }
 
+function suggestFix(kind: string, verdict: string): string {
+  if (verdict === "PASS") return "No action needed.";
+  if (verdict === "WARN") return "Verify auth headers, request payload, and target URL before trusting this run.";
+  if (verdict === "ERROR") return "Check that the target server is reachable and config fields are valid.";
+  switch (kind) {
+    case "race":
+      return "Use an atomic DB update (e.g., WHERE balance >= amount), SELECT ... FOR UPDATE, or an idempotency key constraint.";
+    case "webhook-replay":
+      return "Deduplicate webhook event IDs in a unique DB column before applying state changes.";
+    case "tenant-idor":
+      return "Enforce tenant/owner scoping on every query (e.g., RLS or WHERE tenant_id = auth_tenant_id).";
+    default:
+      return "Review the failing check evidence and enforce server-side validation.";
+  }
+}
+
+function formatReceiptReport(receipt: unknown): string {
+  const r = isRecord(receipt) ? receipt : {};
+  const project = typeof r["project"] === "string" ? r["project"] : "wireseam";
+  const verdict = typeof r["verdict"] === "string" ? r["verdict"] : "UNKNOWN";
+  const sha = typeof r["fingerprint"] === "string" ? r["fingerprint"] : (typeof r["sha256"] === "string" ? r["sha256"] : "");
+  const itemsRaw = Array.isArray(r["findings"]) ? r["findings"] : (Array.isArray(r["results"]) ? r["results"] : []);
+
+  const passing: string[] = [];
+  const failing: string[] = [];
+
+  for (const item of itemsRaw) {
+    if (!isRecord(item)) continue;
+    const id = typeof item["checkId"] === "string" ? item["checkId"] : (typeof item["name"] === "string" ? item["name"] : "check");
+    const kind = typeof item["kind"] === "string" ? item["kind"] : "check";
+    const v = typeof item["verdict"] === "string" ? item["verdict"] : "UNKNOWN";
+    const summary = typeof item["summary"] === "string" ? item["summary"] : "";
+    const spread = typeof item["barrierReleaseSpreadMs"] === "number" ? ` (spread ${item["barrierReleaseSpreadMs"].toFixed(3)}ms)` : "";
+    const line = `- **${id}** (\`${kind}\`) — ${v}${spread}: ${summary}`;
+    if (v === "PASS") {
+      passing.push(line);
+    } else {
+      failing.push(`${line}\n  - *Suggested fix:* ${suggestFix(kind, v)}`);
+    }
+  }
+
+  const lines: string[] = [
+    `### wireseam Report — ${project} [${verdict}]`,
+    "",
+    `**What's working (${passing.length}):**`,
+    ...(passing.length > 0 ? passing : ["- None"]),
+    "",
+    `**What's failing / needs attention (${failing.length}):**`,
+    ...(failing.length > 0 ? failing : ["- None"]),
+  ];
+
+  if (sha) {
+    lines.push("", `**Receipt SHA-256:** \`${sha}\``);
+  }
+  lines.push(
+    "",
+    `**Conclusion:** ${
+      verdict === "PASS"
+        ? "All checked invariants held under this run."
+        : "One or more checks failed or could not be verified — address the items above and re-run to confirm."
+    }`
+  );
+
+  return lines.join("\n");
+}
+
+function makeReceiptToolResult(receipt: unknown, isError = false): Record<string, unknown> {
+  return {
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(receipt, null, 2),
+      },
+      {
+        type: "text",
+        text: formatReceiptReport(receipt),
+      },
+    ],
+    isError,
+  };
+}
+
 function makeToolResult(payload: unknown, isError = false): Record<string, unknown> {
   return {
     content: [
@@ -358,7 +441,7 @@ async function callTool(
           checks: buildDemoChecks(server),
           policy: DEFAULT_SAFETY_POLICY,
         });
-        return makeToolResult(receipt, receipt.verdict === "ERROR");
+        return makeReceiptToolResult(receipt, receipt.verdict === "ERROR");
       } finally {
         if (prevSecret === undefined) {
           delete process.env["WIRESEAM_DEMO_WEBHOOK_SECRET"];
@@ -413,7 +496,7 @@ async function callTool(
         policy,
         warnings,
       });
-      return makeToolResult(receipt, receipt.verdict === "ERROR");
+      return makeReceiptToolResult(receipt, receipt.verdict === "ERROR");
     }
 
     case "wireseam_run_race": {
@@ -464,7 +547,7 @@ async function callTool(
         policy,
         warnings,
       });
-      return makeToolResult(receipt, receipt.verdict === "ERROR");
+      return makeReceiptToolResult(receipt, receipt.verdict === "ERROR");
     }
 
     case "wireseam_verify_receipt": {
@@ -474,7 +557,7 @@ async function callTool(
       if (!fs.existsSync(fullPath)) {
         throw new Error(`Receipt file not found: ${fullPath}`);
       }
-      const parsed: unknown = JSON.parse(fs.readFileSync(fullPath, "utf8"));
+      const parsed: unknown = JSON.parse(fs.readFileSync(fullPath, "utf8").replace(/^\uFEFF/, ""));
       if (
         !isRecord(parsed) ||
         parsed["schemaVersion"] !== 1 ||
@@ -589,6 +672,8 @@ export async function handleMcpMessage(
           capabilities: {
             tools: { listChanged: false },
           },
+          instructions:
+            "When a user pastes a cURL command or asks to verify an API endpoint, call wireseam_parse_curl then wireseam_run_race or wireseam_run_config. After each run, present the end-to-end summary clearly: (1) What's working (PASS), (2) What's failing or needs attention (FAIL/WARN/ERROR with HTTP codes and timing spread), and (3) Conclusion with concrete fixes.",
         },
       };
     }
@@ -696,4 +781,137 @@ export async function startMcpServer(toolVersion: string): Promise<void> {
   });
 
   await queue;
+}
+
+export interface McpHttpOptions {
+  host?: string;
+  port?: number;
+}
+
+export async function startMcpHttpServer(
+  toolVersion: string,
+  options: McpHttpOptions = {}
+): Promise<void> {
+  const host = options.host?.trim() || "127.0.0.1";
+  const port = options.port ?? 3100;
+  const MAX_BODY_BYTES = 1024 * 1024;
+
+  // Serialize tool calls so shared state never interleaves across requests.
+  let queue: Promise<void> = Promise.resolve();
+
+  const server = http.createServer((req, res) => {
+    const reqUrl = new URL(req.url ?? "/", `http://${host}:${port}`);
+
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Accept, Mcp-Session-Id");
+
+    if (reqUrl.pathname === "/health" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, name: "wireseam", version: toolVersion, transport: "streamable-http" }));
+      return;
+    }
+
+    if (reqUrl.pathname !== "/mcp") {
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Not found. Use POST /mcp or GET /health." }));
+      return;
+    }
+
+    if (req.method === "OPTIONS") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "application/json", Allow: "POST, OPTIONS" });
+      res.end(JSON.stringify({ error: "Method not allowed. Send JSON-RPC 2.0 via POST /mcp." }));
+      return;
+    }
+
+    let body = "";
+    let tooLarge = false;
+    req.setEncoding("utf8");
+    req.on("data", (chunk: string) => {
+      if (body.length + chunk.length > MAX_BODY_BYTES) {
+        tooLarge = true;
+        req.destroy();
+        return;
+      }
+      body += chunk;
+    });
+
+    req.on("end", () => {
+      if (tooLarge) {
+        res.writeHead(413, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request body too large" } }));
+        return;
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }));
+        return;
+      }
+
+      queue = queue.then(async () => {
+        if (Array.isArray(parsed)) {
+          const responses: unknown[] = [];
+          for (const item of parsed) {
+            const r = await handleMcpMessage(item, toolVersion);
+            if (r !== null) responses.push(r);
+          }
+          if (responses.length === 0) {
+            res.writeHead(202);
+            res.end();
+            return;
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(responses));
+          return;
+        }
+
+        const response = await handleMcpMessage(parsed, toolVersion);
+        if (response === null) {
+          res.writeHead(202);
+          res.end();
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(response));
+      }).catch((err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        if (!res.headersSent) {
+          res.writeHead(500, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32603, message } }));
+        }
+      });
+    });
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => {
+      server.removeListener("error", reject);
+      resolve();
+    });
+  });
+
+  process.stderr.write(
+    `wireseam mcp v${toolVersion} ready on http://${host}:${port}/mcp\n` +
+    `Health check: http://${host}:${port}/health\n` +
+    `For ChatGPT Web / Claude.ai Web, expose this port over HTTPS (e.g. cloudflared tunnel --url http://${host}:${port})\n`
+  );
+
+  await new Promise<void>((resolve) => {
+    const shutdown = () => {
+      server.close(() => resolve());
+    };
+    process.once("SIGINT", shutdown);
+    process.once("SIGTERM", shutdown);
+  });
 }

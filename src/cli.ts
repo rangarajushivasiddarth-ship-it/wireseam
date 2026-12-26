@@ -9,7 +9,7 @@ import type { DemoMode } from "./demo/vuln-saas.js";
 import { runRaceCheck } from "./engines/race.js";
 import { runTenantIdorCheck } from "./engines/tenant-idor.js";
 import { runWebhookReplayCheck } from "./engines/webhook-replay.js";
-import { startMcpServer } from "./mcp/server.js";
+import { startMcpHttpServer, startMcpServer } from "./mcp/server.js";
 import { buildReceipt, verifyReceiptFingerprint, writeReceiptFiles } from "./receipt.js";
 import { redactUrl } from "./redaction.js";
 import { DEFAULT_SAFETY_POLICY } from "./safety.js";
@@ -36,6 +36,8 @@ const VALUE_FLAGS = new Set([
   "--html",
   "--sarif",
   "--url",
+  "--port",
+  "--host",
   "--out-dir",
   "--out",
   "--from-curl",
@@ -64,6 +66,17 @@ function readToolVersion(): string {
   }
 }
 
+const BOOL_FLAGS = new Set([
+  "--allow-private",
+  "--allow-remote",
+  "--from-clipboard",
+  "--help",
+  "--no-files",
+  "--http",
+  "--print-config",
+  "--version",
+]);
+
 function parseArgs(argv: string[]): ParsedArgs {
   const flags = new Map<string, string | true>();
   const positionals: string[] = [];
@@ -83,7 +96,11 @@ function parseArgs(argv: string[]): ParsedArgs {
     if (arg.startsWith("--")) {
       const eq = arg.indexOf("=");
       if (eq !== -1) {
-        flags.set(arg.slice(0, eq), arg.slice(eq + 1));
+        const key = arg.slice(0, eq);
+        if (!VALUE_FLAGS.has(key) && !BOOL_FLAGS.has(key)) {
+          throw new Error(`Unknown flag "${key}"`);
+        }
+        flags.set(key, arg.slice(eq + 1));
         continue;
       }
       if (VALUE_FLAGS.has(arg)) {
@@ -95,8 +112,11 @@ function parseArgs(argv: string[]): ParsedArgs {
         i += 1;
         continue;
       }
-      flags.set(arg, true);
-      continue;
+      if (BOOL_FLAGS.has(arg)) {
+        flags.set(arg, true);
+        continue;
+      }
+      throw new Error(`Unknown flag "${arg}"`);
     }
 
     if (arg === "-h" || arg === "-v") {
@@ -251,6 +271,12 @@ async function executeChecks(params: {
 }
 
 async function handleDemo(flags: Map<string, string | true>, toolVersion: string): Promise<number> {
+  const concurrencyRaw = getStringFlag(flags, "--concurrency");
+  if (concurrencyRaw !== undefined) {
+    parsePositiveInt(concurrencyRaw, "--concurrency");
+    throw new Error(`--concurrency is not supported for "wireseam demo" (use "wireseam run" or "wireseam init")`);
+  }
+
   const modeRaw = getStringFlag(flags, "--mode") ?? "vulnerable";
   if (modeRaw !== "vulnerable" && modeRaw !== "fixed") {
     throw new Error(`Invalid --mode "${modeRaw}" (expected "vulnerable" or "fixed")`);
@@ -339,7 +365,7 @@ function handleReplay(positionals: string[]): number {
   }
   let raw: unknown;
   try {
-    raw = JSON.parse(fs.readFileSync(target, "utf8"));
+    raw = JSON.parse(fs.readFileSync(target, "utf8").replace(/^\uFEFF/, ""));
   } catch (err) {
     throw new Error(`Invalid receipt JSON: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -376,19 +402,27 @@ function readClipboardText(): string {
   }
 }
 
+function redactHeaderValue(name: string, value: string): string {
+  const lower = name.toLowerCase();
+  if (lower === "authorization") {
+    const scheme = value.trim().split(/\s+/)[0];
+    return scheme && scheme.toLowerCase() === "bearer" ? "Bearer ${API_TOKEN}" : "${API_TOKEN}";
+  }
+  if (lower === "cookie") return "${API_COOKIE}";
+  if (lower === "x-api-key" || lower === "apikey") return "${API_KEY}";
+  return value;
+}
+
 function handleInit(flags: Map<string, string | true>): number {
   const fromClipboard = flags.get("--from-clipboard") === true;
   const directUrlRaw = getStringFlag(flags, "--url");
-  const curlInline =
-    getStringFlag(flags, "--from-curl") ??
-    (fromClipboard ? readClipboardText() : undefined) ??
-    (directUrlRaw ? `curl -X GET "${directUrlRaw.trim().replace(/^<|>$/g, "").trim()}" -H "Authorization: Bearer \${API_TOKEN}"` : undefined);
+  const curlRaw = getStringFlag(flags, "--from-curl");
   const curlFile = getStringFlag(flags, "--from-curl-file");
   const openapiFile = getStringFlag(flags, "--from-openapi");
   const harFile = getStringFlag(flags, "--from-har");
 
-  const sources = [curlInline, curlFile, openapiFile, harFile].filter(Boolean);
-  if (sources.length === 0) {
+  const sourceFlags = [fromClipboard, Boolean(directUrlRaw), Boolean(curlRaw), Boolean(curlFile), Boolean(openapiFile), Boolean(harFile)].filter(Boolean);
+  if (sourceFlags.length === 0) {
     throw new Error(
       'Provide one of:\n' +
       '  wireseam init --from-clipboard      (copy as cURL in DevTools/Postman first)\n' +
@@ -398,8 +432,31 @@ function handleInit(flags: Map<string, string | true>): number {
       '  wireseam init --from-har <p>        (import a browser HAR export)'
     );
   }
-  if (sources.length > 1) {
+  if (sourceFlags.length > 1) {
     throw new Error("Use only one input source flag at a time");
+  }
+
+  let curlInline = curlRaw;
+  if (fromClipboard) {
+    const clip = readClipboardText();
+    if (!clip) {
+      throw new Error("Clipboard is empty. Copy a cURL command from DevTools or Postman first.");
+    }
+    curlInline = clip;
+  } else if (directUrlRaw) {
+    const cleanUrl = directUrlRaw.trim().replace(/^<|>$/g, "").trim();
+    if (!cleanUrl) {
+      throw new Error("URL cannot be empty.");
+    }
+    try {
+      const u = new URL(cleanUrl);
+      if (u.protocol !== "http:" && u.protocol !== "https:") {
+        throw new Error("unsupported protocol");
+      }
+    } catch {
+      throw new Error(`Invalid --url "${cleanUrl}" (expected http:// or https:// URL)`);
+    }
+    curlInline = `curl -X GET "${cleanUrl}" -H "Authorization: Bearer \${API_TOKEN}"`;
   }
 
   const outPath = path.resolve(getStringFlag(flags, "--out") ?? "wireseam.config.json");
@@ -427,7 +484,7 @@ function handleInit(flags: Map<string, string | true>): number {
       ...(maxSuccessStatuses !== undefined ? { maxSuccessStatuses } : {}),
     });
   } else {
-    const rawCurl = curlFile ? fs.readFileSync(path.resolve(curlFile), "utf8") : (curlInline ?? "");
+    const rawCurl = curlFile ? fs.readFileSync(path.resolve(curlFile), "utf8").replace(/^\uFEFF/, "") : (curlInline ?? "");
     config = buildConfigFromCurl(rawCurl, {
       project,
       ...(checkId ? { checkId } : {}),
@@ -442,7 +499,17 @@ function handleInit(flags: Map<string, string | true>): number {
   if (!fs.existsSync(outDir)) {
     fs.mkdirSync(outDir, { recursive: true });
   }
-  fs.writeFileSync(outPath, jsonContent, { encoding: "utf8" });
+  for (const check of config.checks) {
+    if ("request" in check && check.request && check.request.headers) {
+      for (const [k, v] of Object.entries(check.request.headers)) {
+        if (typeof v === "string") {
+          check.request.headers[k] = redactHeaderValue(k, v);
+        }
+      }
+    }
+  }
+  const redactedJson = `${JSON.stringify(config, null, 2)}\n`;
+  fs.writeFileSync(outPath, redactedJson, { encoding: "utf8" });
 
   const firstCheck = config.checks[0];
   const targetDisplay =
@@ -490,28 +557,42 @@ async function main(argv: string[]): Promise<number> {
       return handleReplay(parsed.positionals);
     case "init":
       return handleInit(parsed.flags);
-    case "mcp":
-      if (process.argv.includes("--print-config") || process.argv.includes("--config")) {
-      const cfg = {
-        mcpServers: {
-          wireseam: {
-            command: "wireseam",
-            args: ["mcp"],
+    case "mcp": {
+      if (parsed.flags.get("--print-config") === true) {
+        const cfg = {
+          mcpServers: {
+            wireseam: {
+              command: "wireseam",
+              args: ["mcp"],
+            },
           },
-        },
-      };
-      process.stdout.write(`${JSON.stringify(cfg, null, 2)}\n`);
-      process.stderr.write(
-        "\nAdd the JSON above to:\n" +
-        "  Claude Desktop (Windows): %APPDATA%\\Claude\\claude_desktop_config.json\n" +
-        "  Claude Desktop (macOS):   ~/Library/Application Support/Claude/claude_desktop_config.json\n" +
-        "  Cursor:                   .cursor/mcp.json\n" +
-        "  ChatGPT Web:              requires a public HTTPS MCP URL (not local stdio)\n\n"
-      );
+        };
+        process.stdout.write(`${JSON.stringify(cfg, null, 2)}\n`);
+        process.stderr.write(
+          "\nAdd the JSON above to:\n" +
+          "  Claude Desktop (Windows): %APPDATA%\\Claude\\claude_desktop_config.json\n" +
+          "  Claude Desktop (macOS):   ~/Library/Application Support/Claude/claude_desktop_config.json\n" +
+          "  Cursor / Windsurf:        .cursor/mcp.json\n" +
+          "  ChatGPT Web / Claude Web: run `wireseam mcp --http --port 3100` behind an HTTPS tunnel\n\n"
+        );
+        return 0;
+      }
+      if (parsed.flags.get("--http") === true) {
+        const portRaw = getStringFlag(parsed.flags, "--port");
+        const host = getStringFlag(parsed.flags, "--host") ?? "127.0.0.1";
+        let port = 3100;
+        if (portRaw !== undefined) {
+          port = Number(portRaw);
+          if (!Number.isInteger(port) || port < 1 || port > 65535) {
+            throw new Error(`Invalid --port "${portRaw}" (must be 1-65535)`);
+          }
+        }
+        await startMcpHttpServer(toolVersion, { host, port });
+        return 0;
+      }
+      await startMcpServer(toolVersion);
       return 0;
     }
-    await startMcpServer(toolVersion);
-      return 0;
     default: {
       const cmd = parsed.command.toLowerCase();
       const typoMap: Record<string, string> = {

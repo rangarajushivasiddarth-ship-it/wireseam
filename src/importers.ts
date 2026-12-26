@@ -43,7 +43,7 @@ function redactAuthHeaders(rawHeaders: Array<{ name: string; value: string }>): 
   return out;
 }
 
-export function buildConfigFromOpenApi(rawText: string, options: ImportOptions): WireseamConfig {
+export function buildConfigFromOpenApi(rawText: string, options: Partial<ImportOptions> = {}): WireseamConfig {
   const spec = JSON.parse(rawText.replace(/^\uFEFF/, "")) as Record<string, unknown>;
   if (!spec || typeof spec !== "object" || !spec.paths || typeof spec.paths !== "object") {
     throw new Error("Invalid OpenAPI/Swagger JSON: missing paths object");
@@ -119,13 +119,13 @@ export function buildConfigFromOpenApi(rawText: string, options: ImportOptions):
 
   return {
     schemaVersion: 1,
-    project: options.project,
+    project: options.project ?? "wireseam",
     ...(baseUrl ? { baseUrl } : {}),
     checks,
   };
 }
 
-export function buildConfigFromHar(rawText: string, options: ImportOptions): WireseamConfig {
+export function buildConfigFromHar(rawText: string, options: Partial<ImportOptions> = {}): WireseamConfig {
   const har = JSON.parse(rawText.replace(/^\uFEFF/, "")) as {
     log?: {
       entries?: Array<{
@@ -199,7 +199,7 @@ export function buildConfigFromHar(rawText: string, options: ImportOptions): Wir
 
   return {
     schemaVersion: 1,
-    project: options.project,
+    project: options.project ?? "wireseam",
     checks,
   };
 }

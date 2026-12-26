@@ -348,8 +348,14 @@ export function writeReceiptFiles(
   const jsonContent = `${JSON.stringify(receipt, null, 2).replaceAll("\r\n", "\n")}\n`;
   const htmlContent = renderReceiptHtml(receipt).replaceAll("\r\n", "\n");
 
-  fs.mkdirSync(path.dirname(path.resolve(options.jsonPath)), { recursive: true });
-  fs.mkdirSync(path.dirname(path.resolve(options.htmlPath)), { recursive: true });
+  const jsonDir = path.dirname(path.resolve(options.jsonPath));
+  if (!fs.existsSync(jsonDir)) {
+    fs.mkdirSync(jsonDir, { recursive: true });
+  }
+  const htmlDir = path.dirname(path.resolve(options.htmlPath));
+  if (!fs.existsSync(htmlDir)) {
+    fs.mkdirSync(htmlDir, { recursive: true });
+  }
   fs.writeFileSync(options.jsonPath, jsonContent, { encoding: "utf8" });
   fs.writeFileSync(options.htmlPath, htmlContent, { encoding: "utf8" });
 }

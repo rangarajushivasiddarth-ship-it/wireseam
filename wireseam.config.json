@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "project": "wireseam",
+  "baseUrl": "https://api.example.com",
+  "checks": [
+    {
+      "id": "imported-race-check",
+      "kind": "race",
+      "name": "GET /v1/wallet",
+      "request": {
+        "method": "GET",
+        "url": "https://api.example.com/v1/wallet",
+        "headers": {
+          "Authorization": "Bearer ${API_TOKEN}"
+        }
+      },
+      "concurrency": 8,
+      "waves": 1,
+      "expect": {
+        "maxSuccessStatuses": 1
+      }
+    }
+  ]
+}

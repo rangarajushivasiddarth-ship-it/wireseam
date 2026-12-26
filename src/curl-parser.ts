@@ -504,20 +504,38 @@ export function parseCurlCommand(raw: string): WireRequestSpec {
   };
 }
 
-export function buildConfigFromCurl(raw: string, options: CurlToConfigOptions): WireseamConfig {
+function redactImportedHeader(name: string, value: string): string {
+  const lower = name.toLowerCase();
+  if (lower === "authorization") {
+    const scheme = value.trim().split(/\s+/)[0];
+    return scheme && scheme.toLowerCase() === "bearer" ? "Bearer ${API_TOKEN}" : "${API_TOKEN}";
+  }
+  if (lower === "cookie") return "${API_COOKIE}";
+  if (lower === "x-api-key" || lower === "apikey") return "${API_KEY}";
+  return value;
+}
+
+export function buildConfigFromCurl(raw: string, options: Partial<CurlToConfigOptions> = {}): WireseamConfig {
   const request = parseCurlCommand(raw);
   const origin = new URL(request.url).origin;
+  const safeHeaders: Record<string, string> = {};
+  for (const [k, v] of Object.entries(request.headers ?? {})) {
+    safeHeaders[k] = redactImportedHeader(k, v);
+  }
 
   return {
     schemaVersion: 1,
-    project: options.project,
+    project: options.project ?? "wireseam",
     baseUrl: origin,
     checks: [
       {
         id: options.checkId ?? "imported-race-check",
         kind: "race",
         name: options.checkName ?? `${request.method} ${new URL(request.url).pathname}`,
-        request,
+        request: {
+          ...request,
+          headers: safeHeaders,
+        },
         concurrency: options.concurrency ?? 8,
         waves: 1,
         expect: {
