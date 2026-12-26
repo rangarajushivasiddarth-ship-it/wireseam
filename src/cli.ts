@@ -382,7 +382,7 @@ function handleInit(flags: Map<string, string | true>): number {
   const curlInline =
     getStringFlag(flags, "--from-curl") ??
     (fromClipboard ? readClipboardText() : undefined) ??
-    (directUrlRaw ? `curl -X GET "${directUrlRaw.trim().replace(/^<|>$/g, "").trim()}" -H "Authorization: Bearer ${API_TOKEN}"` : undefined);
+    (directUrlRaw ? `curl -X GET "${directUrlRaw.trim().replace(/^<|>$/g, "").trim()}" -H "Authorization: Bearer \${API_TOKEN}"` : undefined);
   const curlFile = getStringFlag(flags, "--from-curl-file");
   const openapiFile = getStringFlag(flags, "--from-openapi");
   const harFile = getStringFlag(flags, "--from-har");
