@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { createInterface } from "node:readline/promises";
 import { assertValidCheckConfig, applyBaseUrl } from "./config.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -402,6 +403,206 @@ function readClipboardText(): string {
   }
 }
 
+function openInBrowser(filePath: string): void {
+  const abs = path.resolve(filePath);
+  try {
+    if (process.platform === "win32") {
+      spawn("cmd", ["/c", "start", "", abs], { detached: true, stdio: "ignore" }).unref();
+    } else if (process.platform === "darwin") {
+      spawn("open", [abs], { detached: true, stdio: "ignore" }).unref();
+    } else {
+      spawn("xdg-open", [abs], { detached: true, stdio: "ignore" }).unref();
+    }
+  } catch {
+    process.stdout.write(`  Open manually: ${abs}\n`);
+  }
+}
+
+function normalizeUrlInput(raw: string): string | null {
+  const trimmed = raw.trim().replace(/^["']|["']$/g, "");
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  const candidate = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : /^[a-z0-9-]+(\.[a-z0-9-]+)+([/:?#].*)?$/i.test(trimmed) || /^localhost(:\d+)?([/:?#].*)?$/i.test(trimmed)
+      ? `https://${trimmed}`
+      : null;
+  if (!candidate) return null;
+  try {
+    const u = new URL(candidate);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+async function promptOpenHtml(
+  rl: ReturnType<typeof createInterface>,
+  flags: Map<string, string | true>
+): Promise<void> {
+  if (hasBoolFlag(flags, "--no-files")) return;
+  const { htmlPath } = resolveReceiptPaths(flags);
+  if (!fs.existsSync(htmlPath)) return;
+  const openAns = (await rl.question("  Open full HTML report in browser? [Y/n] ")).trim().toLowerCase();
+  if (openAns === "" || openAns === "y" || openAns === "yes") {
+    openInBrowser(htmlPath);
+  }
+}
+
+async function handleInteractive(
+  toolVersion: string,
+  flags: Map<string, string | true>
+): Promise<number> {
+  process.stdout.write(renderWelcomeScreen(toolVersion));
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    let rawInput = "";
+    let inputKind: "curl" | "har" | "url" | null = null;
+    let clip = "";
+    try {
+      clip = readClipboardText();
+    } catch {
+      clip = "";
+    }
+    if (/^\s*curl\b/i.test(clip)) {
+      const useClip = (await rl.question("\n  Found a cURL command on your clipboard. Run checks? [Y/n] "))
+        .trim()
+        .toLowerCase();
+      if (useClip === "" || useClip === "y" || useClip === "yes") {
+        rawInput = clip;
+        inputKind = "curl";
+      }
+    }
+
+    if (!inputKind) {
+      process.stdout.write("\n  CHOOSE ONE\n");
+      process.stdout.write("    1  or  demo          Run vulnerable demo (catches all 3 bugs)\n");
+      process.stdout.write("    2  or  demo fixed    Run fixed demo (all 3 pass)\n");
+      process.stdout.write("    <url>                Quick check a URL (e.g. api.example.com)\n");
+      process.stdout.write("    <cURL / .har path>   Paste a cURL or drag-and-drop a .har file\n");
+      process.stdout.write("    exit                 Quit\n\n");
+
+      while (!inputKind) {
+        const line = await rl.question("  wireseam> ");
+        const trimmed = line.trim();
+        const lower = trimmed.toLowerCase();
+
+        if (trimmed === "" || lower === "exit" || lower === "quit" || lower === "q") {
+          process.stdout.write("  Bye.\n");
+          return 0;
+        }
+        if (lower === "1" || lower === "demo" || lower === "wireseam demo" || lower.includes("demo --mode vulnerable")) {
+          const demoFlags = new Map(flags);
+          demoFlags.set("--mode", "vulnerable");
+          const code = await handleDemo(demoFlags, toolVersion);
+          await promptOpenHtml(rl, demoFlags);
+          return code;
+        }
+        if (lower === "2" || lower === "demo fixed" || lower === "fixed" || lower.includes("demo --mode fixed")) {
+          const demoFlags = new Map(flags);
+          demoFlags.set("--mode", "fixed");
+          const code = await handleDemo(demoFlags, toolVersion);
+          await promptOpenHtml(rl, demoFlags);
+          return code;
+        }
+        if (lower === "help" || lower === "wireseam help") {
+          process.stdout.write(renderUsageFlags());
+          continue;
+        }
+
+        const unquoted = trimmed.replace(/^&\s*/, "").replace(/^["']|["']$/g, "");
+        if (/\.har$/i.test(unquoted) && fs.existsSync(unquoted)) {
+          rawInput = unquoted;
+          inputKind = "har";
+          break;
+        }
+        if (/^curl\b/i.test(trimmed)) {
+          const parts = [line];
+          let current = line;
+          while (/[\\^`]\s*$/.test(current)) {
+            const next = await rl.question("      ... ");
+            parts.push(next);
+            current = next;
+            if (next.trim() === "") break;
+          }
+          rawInput = parts.join("\n");
+          inputKind = "curl";
+          break;
+        }
+
+        const normalizedUrl = normalizeUrlInput(trimmed);
+        if (normalizedUrl) {
+          rawInput = normalizedUrl;
+          inputKind = "url";
+          break;
+        }
+
+        process.stdout.write(
+          `  Not sure what "${trimmed}" is. Try: 1 (demo), a URL (like api.example.com), a cURL, a .har path, or exit.\n`
+        );
+      }
+    }
+
+    const project = getStringFlag(flags, "--project") ?? path.basename(process.cwd());
+    let config: WireseamConfig;
+    if (inputKind === "har") {
+      config = buildConfigFromHar(fs.readFileSync(path.resolve(rawInput), "utf8"), { project });
+    } else if (inputKind === "url") {
+      config = buildConfigFromCurl(`curl -X GET "${rawInput}"`, { project });
+    } else {
+      config = buildConfigFromCurl(rawInput, { project });
+    }
+
+    const checks = config.checks.map((c) => applyBaseUrl(c, config.baseUrl));
+    const hasRemote = checks.some((c) => {
+      const rawUrl = c.kind === "race" ? c.request?.url : (c as { url?: string }).url;
+      if (!rawUrl) return false;
+      try {
+        const h = new URL(rawUrl).hostname;
+        return h !== "127.0.0.1" && h !== "localhost" && h !== "::1";
+      } catch {
+        return false;
+      }
+    });
+
+    let allowRemote = hasBoolFlag(flags, "--allow-remote");
+    if (hasRemote && !allowRemote) {
+      const ok = (
+        await rl.question("\n  Target is a remote URL. Only test staging/accounts you own. Continue? [y/N] ")
+      )
+        .trim()
+        .toLowerCase();
+      if (ok !== "y" && ok !== "yes") {
+        process.stdout.write("  Cancelled.\n");
+        return 0;
+      }
+      allowRemote = true;
+    }
+
+    const policy: SafetyPolicy = {
+      allowPrivate: hasBoolFlag(flags, "--allow-private"),
+      allowHosts: config.allowHosts ?? [],
+      maxConcurrency: DEFAULT_SAFETY_POLICY.maxConcurrency,
+      defaultTimeoutMs: DEFAULT_SAFETY_POLICY.defaultTimeoutMs,
+      requireConfirmRemote: !allowRemote,
+    };
+
+    const exitCode = await executeChecks({
+      project: config.project,
+      checks,
+      policy,
+      toolVersion,
+      flags,
+      warnings: allowRemote ? ["Remote target confirmed interactively."] : [],
+    });
+
+    await promptOpenHtml(rl, flags);
+    return exitCode;
+  } finally {
+    rl.close();
+  }
+}
+
 function redactHeaderValue(name: string, value: string): string {
   const lower = name.toLowerCase();
   if (lower === "authorization") {
@@ -494,7 +695,6 @@ function handleInit(flags: Map<string, string | true>): number {
     });
   }
 
-  const jsonContent = `${JSON.stringify(config, null, 2).replaceAll("\r\n", "\n")}\n`;
   const outDir = path.dirname(outPath);
   if (!fs.existsSync(outDir)) {
     fs.mkdirSync(outDir, { recursive: true });
@@ -534,6 +734,9 @@ async function main(argv: string[]): Promise<number> {
   }
 
   if (!parsed.command) {
+    if (process.stdin.isTTY && process.stdout.isTTY) {
+      return handleInteractive(toolVersion, parsed.flags);
+    }
     process.stdout.write(renderWelcomeScreen(toolVersion));
     return 0;
   }
