@@ -590,13 +590,33 @@ async function handleInteractive(
       requireConfirmRemote: !allowRemote,
     };
 
+    const warnings: string[] = [];
+    if (allowRemote) {
+      warnings.push("Remote target confirmed interactively.");
+    }
+    if (inputKind === "har") {
+      const missingAuth = checks.some((c) => {
+        if (c.kind !== "race") return false;
+        const keys = Object.keys(c.request.headers ?? {}).map((k) => k.toLowerCase());
+        return keys.includes("apikey") && !keys.includes("authorization");
+      });
+      if (missingAuth) {
+        warnings.push(
+          "HAR contains apikey but no Authorization header (Chrome/Edge often strips it on export). If you see HTTP 401, use Copy as cURL in DevTools instead."
+        );
+      }
+      warnings.push(
+        "Note: HAR files can only run race checks on mutating routes. Configure webhook-replay (signing secret) and tenant-idor (two test accounts) in wireseam.config.json."
+      );
+    }
+
     const exitCode = await executeChecks({
       project: config.project,
       checks,
       policy,
       toolVersion,
       flags,
-      warnings: allowRemote ? ["Remote target confirmed interactively."] : [],
+      warnings,
     });
 
     await promptOpenHtml(rl, flags);
