@@ -4,10 +4,20 @@ export interface ImportOptions {
   project: string;
   concurrency?: number;
   maxSuccessStatuses?: number;
+  /** Include GET/HEAD requests in HAR imports (default: false — race checks target mutations). */
+  includeReadMethods?: boolean;
+  /** Keep raw auth headers in memory for a single interactive run (NEVER write to disk). */
+  keepRawHeaders?: boolean;
 }
 
 const VALID_METHODS = new Set<HttpMethod>(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]);
-const STATIC_ASSET_RE = /\.(?:css|js|mjs|map|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|otf)(?:\?|$)/i;
+const MUTATING_METHODS = new Set<HttpMethod>(["POST", "PUT", "PATCH", "DELETE"]);
+const STATIC_ASSET_RE =
+  /\.(?:css|js|mjs|map|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|otf)(?:\?|$)/i;
+const METADATA_PATH_RE =
+  /(?:^|\/)(?:manifest\.json|site\.webmanifest|robots\.txt|sitemap\.xml|favicon\.ico|browserconfig\.xml)$/i;
+const THIRD_PARTY_HOST_RE =
+  /(?:^|\.)(?:mapbox\.com|googleapis\.com|gstatic\.com|google-analytics\.com|googletagmanager\.com|doubleclick\.net|sentry\.io|posthog\.com|segment\.io|segment\.com|mixpanel\.com|amplitude\.com|hotjar\.com|intercom\.io|crisp\.chat|cloudflareinsights\.com)$/i;
 
 function slugify(value: string): string {
   const cleaned = value
@@ -17,23 +27,30 @@ function slugify(value: string): string {
   return cleaned || "imported-check";
 }
 
-function redactAuthHeaders(rawHeaders: Array<{ name: string; value: string }>): Record<string, string> {
+function extractHeaders(
+  rawHeaders: Array<{ name: string; value: string }>,
+  keepRawHeaders: boolean
+): Record<string, string> {
   const out: Record<string, string> = {};
   for (const h of rawHeaders) {
     const name = h.name.trim();
     if (!name || name.startsWith(":")) continue;
     const lower = name.toLowerCase();
     if (lower === "authorization") {
-      const scheme = h.value.trim().split(/\s+/)[0] ?? "";
-      out[name] = scheme.toLowerCase() === "bearer" ? "Bearer ${API_TOKEN}" : "${API_TOKEN}";
+      if (keepRawHeaders) {
+        out[name] = h.value;
+      } else {
+        const scheme = h.value.trim().split(/\s+/)[0] ?? "";
+        out[name] = scheme.toLowerCase() === "bearer" ? "Bearer ${API_TOKEN}" : "${API_TOKEN}";
+      }
       continue;
     }
     if (lower === "cookie") {
-      out[name] = "${API_COOKIE}";
+      out[name] = keepRawHeaders ? h.value : "${API_COOKIE}";
       continue;
     }
-    if (lower === "x-api-key" || lower === "api-key") {
-      out[name] = "${API_KEY}";
+    if (lower === "x-api-key" || lower === "api-key" || lower === "apikey") {
+      out[name] = keepRawHeaders ? h.value : "${API_KEY}";
       continue;
     }
     if (lower === "content-type" || lower === "accept") {
@@ -43,7 +60,10 @@ function redactAuthHeaders(rawHeaders: Array<{ name: string; value: string }>): 
   return out;
 }
 
-export function buildConfigFromOpenApi(rawText: string, options: Partial<ImportOptions> = {}): WireseamConfig {
+export function buildConfigFromOpenApi(
+  rawText: string,
+  options: Partial<ImportOptions> = {}
+): WireseamConfig {
   const spec = JSON.parse(rawText.replace(/^\uFEFF/, "")) as Record<string, unknown>;
   if (!spec || typeof spec !== "object" || !spec.paths || typeof spec.paths !== "object") {
     throw new Error("Invalid OpenAPI/Swagger JSON: missing paths object");
@@ -98,9 +118,10 @@ export function buildConfigFromOpenApi(rawText: string, options: Partial<ImportO
       checks.push({
         id,
         kind: "race",
-        name: typeof opObj.summary === "string" && opObj.summary.trim()
-          ? opObj.summary.trim()
-          : `${upper} ${routePath}`,
+        name:
+          typeof opObj.summary === "string" && opObj.summary.trim()
+            ? opObj.summary.trim()
+            : `${upper} ${routePath}`,
         request: {
           method: upper,
           url,
@@ -125,7 +146,10 @@ export function buildConfigFromOpenApi(rawText: string, options: Partial<ImportO
   };
 }
 
-export function buildConfigFromHar(rawText: string, options: Partial<ImportOptions> = {}): WireseamConfig {
+export function buildConfigFromHar(
+  rawText: string,
+  options: Partial<ImportOptions> = {}
+): WireseamConfig {
   const har = JSON.parse(rawText.replace(/^\uFEFF/, "")) as {
     log?: {
       entries?: Array<{
@@ -146,6 +170,8 @@ export function buildConfigFromHar(rawText: string, options: Partial<ImportOptio
 
   const concurrency = options.concurrency ?? 8;
   const maxSuccess = options.maxSuccessStatuses ?? 1;
+  const includeReadMethods = options.includeReadMethods === true;
+  const keepRawHeaders = options.keepRawHeaders === true;
   const checks: RaceCheckConfig[] = [];
   const usedIds = new Set<string>();
   const seenKey = new Set<string>();
@@ -155,6 +181,7 @@ export function buildConfigFromHar(rawText: string, options: Partial<ImportOptio
     if (!req || typeof req.method !== "string" || typeof req.url !== "string") continue;
     const upper = req.method.toUpperCase() as HttpMethod;
     if (!VALID_METHODS.has(upper) || STATIC_ASSET_RE.test(req.url)) continue;
+    if (!includeReadMethods && !MUTATING_METHODS.has(upper)) continue;
 
     let parsedUrl: URL;
     try {
@@ -163,11 +190,17 @@ export function buildConfigFromHar(rawText: string, options: Partial<ImportOptio
       continue;
     }
 
+    if (METADATA_PATH_RE.test(parsedUrl.pathname)) continue;
+    if (THIRD_PARTY_HOST_RE.test(parsedUrl.hostname)) continue;
+
     const dedupeKey = `${upper} ${parsedUrl.origin}${parsedUrl.pathname}`;
     if (seenKey.has(dedupeKey)) continue;
     seenKey.add(dedupeKey);
 
-    const headers = redactAuthHeaders(Array.isArray(req.headers) ? req.headers : []);
+    const headers = extractHeaders(
+      Array.isArray(req.headers) ? req.headers : [],
+      keepRawHeaders
+    );
     let id = slugify(`${upper}-${parsedUrl.pathname}`);
     let n = 2;
     while (usedIds.has(id)) {
@@ -194,7 +227,9 @@ export function buildConfigFromHar(rawText: string, options: Partial<ImportOptio
   }
 
   if (checks.length === 0) {
-    throw new Error("HAR file contains no importable API requests");
+    throw new Error(
+      "HAR file contains no mutating API requests (POST/PUT/PATCH/DELETE). Trigger a state-changing action while recording, then re-export."
+    );
   }
 
   return {

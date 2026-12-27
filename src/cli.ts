@@ -546,7 +546,10 @@ async function handleInteractive(
     const project = getStringFlag(flags, "--project") ?? path.basename(process.cwd());
     let config: WireseamConfig;
     if (inputKind === "har") {
-      config = buildConfigFromHar(fs.readFileSync(path.resolve(rawInput), "utf8"), { project });
+      config = buildConfigFromHar(fs.readFileSync(path.resolve(rawInput), "utf8"), {
+        project,
+        keepRawHeaders: true,
+      });
     } else if (inputKind === "url") {
       config = buildConfigFromCurl(`curl -X GET "${rawInput}"`, { project });
     } else {
