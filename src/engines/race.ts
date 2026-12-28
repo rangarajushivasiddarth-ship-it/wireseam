@@ -48,7 +48,7 @@ function extractServerErrorDetail(
     // Non-JSON body; fall through to plain snippet.
   }
 
-  const singleLine = rawBody.replace(/s+/g, " ").slice(0, 140);
+  const singleLine = rawBody.replace(/\s+/g, " ").slice(0, 140);
   return redactText(singleLine, extraSecrets);
 }
 
@@ -284,8 +284,8 @@ export async function runRaceCheck(
     const statusPrefix = sampleErr ? `HTTP ${sampleErr.statusCode}` : "0 valid responses";
     const headerSummary = summarizeAuthHeaders(reqHeaders);
     summary = detail
-      ? `0 successful responses across ${waveLabel} ? ${statusPrefix} | ${detail}`
-      : `0 successful responses across ${waveLabel} ? ${statusPrefix}. Check auth headers, payload, and URL.`;
+      ? `0 successful responses across ${waveLabel} - ${statusPrefix} | ${detail}`
+      : `0 successful responses across ${waveLabel} - ${statusPrefix}. Check auth headers, payload, and URL.`;
     evidence.push(`Header check: ${headerSummary}`);
   } else if (firstError !== undefined) {
     verdict = "ERROR";
