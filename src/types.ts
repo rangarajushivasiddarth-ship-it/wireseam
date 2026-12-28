@@ -138,6 +138,16 @@ export interface Finding {
   };
 }
 
+export type WorkflowEntryStatus = "TESTED" | "SKIPPED" | "MANUAL";
+
+export interface WorkflowLedgerEntry {
+  method: string;
+  target: string;
+  status: WorkflowEntryStatus;
+  reason: string;
+  skipCode?: string;
+}
+
 export interface Receipt {
   schemaVersion: 1;
   tool: "wireseam";
@@ -149,6 +159,7 @@ export interface Receipt {
   exitCode: ExitCode;
   findings: Finding[];
   warnings: string[];
+  workflowLedger?: WorkflowLedgerEntry[];
   fingerprintSha256: string;
 }
 

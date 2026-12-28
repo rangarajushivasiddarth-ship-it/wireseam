@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { redactHeaders, redactText } from "./redaction.js";
-import type { ExitCode, Finding, Receipt, Verdict } from "./types.js";
+import type { ExitCode, Finding, Receipt, Verdict, WorkflowLedgerEntry } from "./types.js";
 
 function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) {
@@ -80,10 +80,19 @@ export function buildReceipt(params: {
   finishedAtIso: string;
   findings: Finding[];
   warnings?: string[];
+  workflowLedger?: WorkflowLedgerEntry[];
 }): Receipt {
   const sanitizedFindings = params.findings.map(sanitizeFinding);
   const { verdict, exitCode } = determineVerdictAndExitCode(sanitizedFindings);
   const cleanWarnings = (params.warnings ?? []).map((w) => redactText(w));
+  const cleanLedger =
+    params.workflowLedger && params.workflowLedger.length > 0
+      ? params.workflowLedger.map((entry) => ({
+          ...entry,
+          target: redactText(entry.target),
+          reason: redactText(entry.reason),
+        }))
+      : undefined;
 
   const base: Omit<Receipt, "fingerprintSha256"> = {
     schemaVersion: 1,
@@ -96,6 +105,7 @@ export function buildReceipt(params: {
     exitCode,
     findings: sanitizedFindings,
     warnings: cleanWarnings,
+    ...(cleanLedger ? { workflowLedger: cleanLedger } : {}),
   };
 
   return {
@@ -177,6 +187,38 @@ function renderFindingCard(finding: Finding): string {
   </article>`;
 }
 
+function renderWorkflowLedger(entries?: WorkflowLedgerEntry[]): string {
+  if (!entries || entries.length === 0) return "";
+  const tested = entries.filter((e) => e.status === "TESTED").length;
+  const skipped = entries.filter((e) => e.status === "SKIPPED").length;
+  const manual = entries.filter((e) => e.status === "MANUAL").length;
+  const rows = entries
+    .map((e) => {
+      const cls =
+        e.status === "TESTED"
+          ? "badge-pass"
+          : e.status === "MANUAL"
+            ? "badge-warn"
+            : "badge-skipped";
+      return `<tr>
+        <td><span class="badge ${cls}">${escapeHtml(e.status)}</span></td>
+        <td class="mono-method">${escapeHtml(e.method)}</td>
+        <td class="wrap">${escapeHtml(e.target)}</td>
+        <td>${escapeHtml(e.reason)}</td>
+      </tr>`;
+    })
+    .join("\n");
+  return `<section class="ledger">
+    <h2>Workflow ledger (${entries.length} total &middot; ${tested} tested &middot; ${skipped} skipped &middot; ${manual} manual)</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Status</th><th>Method</th><th>Target</th><th>Reason</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  </section>`;
+}
+
 export function renderReceiptHtml(receipt: Receipt): string {
   const warningsHtml =
     receipt.warnings.length > 0
@@ -187,6 +229,7 @@ export function renderReceiptHtml(receipt: Receipt): string {
       : "";
 
   const findingsHtml = receipt.findings.map(renderFindingCard).join("\n");
+  const ledgerHtml = renderWorkflowLedger(receipt.workflowLedger);
   const passed = receipt.findings.filter((f) => f.verdict === "PASS").length;
   const failed = receipt.findings.filter((f) => f.verdict === "FAIL").length;
   const warned = receipt.findings.filter((f) => f.verdict === "WARN" || f.verdict === "ERROR").length;
@@ -284,6 +327,15 @@ export function renderReceiptHtml(receipt: Receipt): string {
     .badge-pass { border-color: var(--pass); color: var(--pass); }
     .badge-fail { border-color: var(--fail); color: var(--fail); }
     .badge-warn, .badge-error { border-color: var(--warn); color: var(--warn); }
+    .badge-skipped { border-color: var(--line-strong); color: var(--muted); }
+    .ledger { margin-bottom: 24px; }
+    .table-wrap { border: 1px solid var(--line); overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--muted); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; }
+    tr:last-child td { border-bottom: none; }
+    .mono-method { white-space: nowrap; color: var(--fg); }
+    .wrap { overflow-wrap: anywhere; }
     ul { margin: 0 0 12px; padding-left: 18px; }
     li { margin-bottom: 4px; }
     details { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 4px; }
@@ -327,6 +379,7 @@ export function renderReceiptHtml(receipt: Receipt): string {
       <div class="stat"><div class="stat-label">Warn / Error</div><div class="stat-val">${warned}</div></div>
     </section>
     ${warningsHtml}
+    ${ledgerHtml}
     <section>
       <h2>Findings</h2>
       ${findingsHtml}

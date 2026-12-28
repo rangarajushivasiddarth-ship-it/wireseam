@@ -15,9 +15,9 @@ import { buildReceipt, verifyReceiptFingerprint, writeReceiptFiles } from "./rec
 import { redactUrl } from "./redaction.js";
 import { DEFAULT_SAFETY_POLICY } from "./safety.js";
 import { renderReceiptSarif } from "./sarif.js";
-import { buildConfigFromHar, buildConfigFromOpenApi } from "./importers.js";
+import { buildConfigFromHar, buildConfigFromOpenApi, inspectHar } from "./importers.js";
 import { H2SinglePacketTransport } from "./transports/http2-single-packet.js";
-import type { CheckConfig, Finding, Receipt, SafetyPolicy, WireseamConfig } from "./types.js";
+import type {CheckConfig, Finding, Receipt, SafetyPolicy, WireseamConfig, WorkflowLedgerEntry } from "./types.js";
 import {
   renderReceiptOutput,
   renderReplayOutput,
@@ -219,6 +219,7 @@ async function executeChecks(params: {
   toolVersion: string;
   flags: Map<string, string | true>;
   warnings?: string[];
+  workflowLedger?: WorkflowLedgerEntry[];
 }): Promise<number> {
   const transport = new H2SinglePacketTransport();
   const startedAtIso = new Date().toISOString();
@@ -241,6 +242,7 @@ async function executeChecks(params: {
     finishedAtIso: new Date().toISOString(),
     findings,
     warnings: params.warnings ?? [],
+    workflowLedger: params.workflowLedger,
   });
 
   const noFiles = hasBoolFlag(params.flags, "--no-files");
@@ -511,7 +513,11 @@ async function handleInteractive(
         }
 
         const unquoted = trimmed.replace(/^&\s*/, "").replace(/^["']|["']$/g, "");
-        if (/\.har$/i.test(unquoted) && fs.existsSync(unquoted)) {
+        if (/\.har$/i.test(unquoted)) {
+          if (!fs.existsSync(unquoted)) {
+            process.stdout.write(`  HAR file not found: ${unquoted}\n`);
+            continue;
+          }
           rawInput = unquoted;
           inputKind = "har";
           break;
@@ -545,11 +551,28 @@ async function handleInteractive(
 
     const project = getStringFlag(flags, "--project") ?? path.basename(process.cwd());
     let config: WireseamConfig;
+    let workflowLedger: WorkflowLedgerEntry[] | undefined;
     if (inputKind === "har") {
-      config = buildConfigFromHar(fs.readFileSync(path.resolve(rawInput), "utf8"), {
+      const inspected = inspectHar(fs.readFileSync(path.resolve(rawInput), "utf8"), {
         project,
         keepRawHeaders: true,
       });
+      config = inspected.config;
+      workflowLedger = [
+        ...inspected.ledger,
+        {
+          method: "WEBHOOK",
+          target: "webhook-replay",
+          status: "MANUAL",
+          reason: "Requires server HMAC signing secret in wireseam.config.json",
+        },
+        {
+          method: "IDOR",
+          target: "tenant-idor",
+          status: "MANUAL",
+          reason: "Requires two test account tokens and a Tenant A canary value",
+        },
+      ];
     } else if (inputKind === "url") {
       config = buildConfigFromCurl(`curl -X GET "${rawInput}"`, { project });
     } else {
@@ -617,6 +640,7 @@ async function handleInteractive(
       toolVersion,
       flags,
       warnings,
+      workflowLedger,
     });
 
     await promptOpenHtml(rl, flags);

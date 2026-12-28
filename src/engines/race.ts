@@ -7,6 +7,7 @@ import type {
   TransportAdapter,
   Verdict,
 } from "../types.js";
+import { redactText } from "../redaction.js";
 import {
   buildStatusHistogram,
   collectSensitiveValues,
@@ -14,6 +15,56 @@ import {
   isSuccessStatus,
   makeRedactedSample,
 } from "./common.js";
+
+function extractServerErrorDetail(
+  resp: RawHttpResponse | undefined,
+  extraSecrets: string[]
+): string | undefined {
+  if (!resp) return undefined;
+  const rawBody = (resp.body ?? "").trim();
+  if (!rawBody) return undefined;
+
+  try {
+    const parsed = JSON.parse(rawBody) as Record<string, unknown>;
+    if (parsed && typeof parsed === "object") {
+      const parts: string[] = [];
+      if (typeof parsed.code === "string" || typeof parsed.code === "number") {
+        parts.push(`code: ${String(parsed.code)}`);
+      }
+      const msg =
+        typeof parsed.message === "string"
+          ? parsed.message
+          : typeof parsed.error === "string"
+            ? parsed.error
+            : typeof parsed.error_description === "string"
+              ? parsed.error_description
+              : undefined;
+      if (msg) parts.push(msg.slice(0, 140));
+      if (parts.length > 0) {
+        return redactText(parts.join(" | "), extraSecrets);
+      }
+    }
+  } catch {
+    // Non-JSON body; fall through to plain snippet.
+  }
+
+  const singleLine = rawBody.replace(/s+/g, " ").slice(0, 140);
+  return redactText(singleLine, extraSecrets);
+}
+
+function summarizeAuthHeaders(headers: Record<string, string>): string {
+  const keys = Object.keys(headers).map((k) => k.trim());
+  const lower = new Set(keys.map((k) => k.toLowerCase()));
+  const sentLabel = keys.length > 0 ? keys.join(", ") : "none";
+  const missing: string[] = [];
+  if (!lower.has("authorization")) missing.push("Authorization");
+  if (lower.has("apikey") && !lower.has("authorization")) {
+    return `Sent: ${sentLabel} | Missing: ${missing.join(", ")} (browser HAR often strips Bearer tokens)`;
+  }
+  return missing.length > 0
+    ? `Sent: ${sentLabel} | Missing: ${missing.join(", ")}`
+    : `Sent: ${sentLabel}`;
+}
 
 export async function runRaceCheck(
   check: RaceCheckConfig,
@@ -228,7 +279,14 @@ export async function runRaceCheck(
         : `Assertion failed across ${waveLabel} of ${check.concurrency} concurrent requests`;
   } else if (totalSuccesses === 0) {
     verdict = "WARN";
-    summary = `0 successful responses across ${waveLabel}. Verify auth headers, payload, and URL before trusting this run.`;
+    const sampleErr = validResponses[0];
+    const detail = extractServerErrorDetail(sampleErr, extraSecrets);
+    const statusPrefix = sampleErr ? `HTTP ${sampleErr.statusCode}` : "0 valid responses";
+    const headerSummary = summarizeAuthHeaders(reqHeaders);
+    summary = detail
+      ? `0 successful responses across ${waveLabel} ? ${statusPrefix} | ${detail}`
+      : `0 successful responses across ${waveLabel} ? ${statusPrefix}. Check auth headers, payload, and URL.`;
+    evidence.push(`Header check: ${headerSummary}`);
   } else if (firstError !== undefined) {
     verdict = "ERROR";
     summary = `Aborted mid-run: ${firstError}`;

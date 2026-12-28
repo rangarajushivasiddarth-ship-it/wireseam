@@ -146,10 +146,33 @@ export function buildConfigFromOpenApi(
   };
 }
 
-export function buildConfigFromHar(
+export type HarEntryStatus = "TESTED" | "SKIPPED";
+export type HarSkipReason =
+  | "READ_ONLY"
+  | "STATIC_ASSET"
+  | "METADATA"
+  | "THIRD_PARTY"
+  | "DUPLICATE"
+  | "INVALID_URL";
+
+export interface HarWorkflowEntry {
+  method: string;
+  target: string;
+  status: HarEntryStatus;
+  reason: string;
+  skipCode?: HarSkipReason;
+}
+
+export interface HarInspectionResult {
+  config: WireseamConfig;
+  totalEntries: number;
+  ledger: HarWorkflowEntry[];
+}
+
+export function inspectHar(
   rawText: string,
   options: Partial<ImportOptions> = {}
-): WireseamConfig {
+): HarInspectionResult {
   const har = JSON.parse(rawText.replace(/^\uFEFF/, "")) as {
     log?: {
       entries?: Array<{
@@ -173,6 +196,7 @@ export function buildConfigFromHar(
   const includeReadMethods = options.includeReadMethods === true;
   const keepRawHeaders = options.keepRawHeaders === true;
   const checks: RaceCheckConfig[] = [];
+  const ledger: HarWorkflowEntry[] = [];
   const usedIds = new Set<string>();
   const seenKey = new Set<string>();
 
@@ -180,21 +204,89 @@ export function buildConfigFromHar(
     const req = entry?.request;
     if (!req || typeof req.method !== "string" || typeof req.url !== "string") continue;
     const upper = req.method.toUpperCase() as HttpMethod;
-    if (!VALID_METHODS.has(upper) || STATIC_ASSET_RE.test(req.url)) continue;
-    if (!includeReadMethods && !MUTATING_METHODS.has(upper)) continue;
 
     let parsedUrl: URL;
     try {
       parsedUrl = new URL(req.url);
     } catch {
+      ledger.push({
+        method: upper,
+        target: req.url.slice(0, 120),
+        status: "SKIPPED",
+        skipCode: "INVALID_URL",
+        reason: "Malformed URL",
+      });
       continue;
     }
 
-    if (METADATA_PATH_RE.test(parsedUrl.pathname)) continue;
-    if (THIRD_PARTY_HOST_RE.test(parsedUrl.hostname)) continue;
+    const shortTarget = `${parsedUrl.host}${parsedUrl.pathname}`;
+
+    if (!VALID_METHODS.has(upper)) {
+      ledger.push({
+        method: upper,
+        target: shortTarget,
+        status: "SKIPPED",
+        skipCode: "READ_ONLY",
+        reason: "Unsupported method",
+      });
+      continue;
+    }
+
+    if (STATIC_ASSET_RE.test(req.url)) {
+      ledger.push({
+        method: upper,
+        target: shortTarget,
+        status: "SKIPPED",
+        skipCode: "STATIC_ASSET",
+        reason: "Static asset",
+      });
+      continue;
+    }
+
+    if (!includeReadMethods && !MUTATING_METHODS.has(upper)) {
+      ledger.push({
+        method: upper,
+        target: shortTarget,
+        status: "SKIPPED",
+        skipCode: "READ_ONLY",
+        reason: "Read-only method (race checks target mutations)",
+      });
+      continue;
+    }
+
+    if (METADATA_PATH_RE.test(parsedUrl.pathname)) {
+      ledger.push({
+        method: upper,
+        target: shortTarget,
+        status: "SKIPPED",
+        skipCode: "METADATA",
+        reason: "App metadata file",
+      });
+      continue;
+    }
+
+    if (THIRD_PARTY_HOST_RE.test(parsedUrl.hostname)) {
+      ledger.push({
+        method: upper,
+        target: shortTarget,
+        status: "SKIPPED",
+        skipCode: "THIRD_PARTY",
+        reason: "Third-party telemetry or vendor host",
+      });
+      continue;
+    }
 
     const dedupeKey = `${upper} ${parsedUrl.origin}${parsedUrl.pathname}`;
-    if (seenKey.has(dedupeKey)) continue;
+    if (seenKey.has(dedupeKey)) {
+      ledger.push({
+        method: upper,
+        target: shortTarget,
+        status: "SKIPPED",
+        skipCode: "DUPLICATE",
+        reason: "Duplicate endpoint already queued",
+      });
+      continue;
+    }
     seenKey.add(dedupeKey);
 
     const headers = extractHeaders(
@@ -224,6 +316,13 @@ export function buildConfigFromHar(
       waves: 1,
       expect: { maxSuccessStatuses: maxSuccess },
     });
+
+    ledger.push({
+      method: upper,
+      target: shortTarget,
+      status: "TESTED",
+      reason: "Queued for synchronized race check",
+    });
   }
 
   if (checks.length === 0) {
@@ -233,8 +332,19 @@ export function buildConfigFromHar(
   }
 
   return {
-    schemaVersion: 1,
-    project: options.project ?? "wireseam",
-    checks,
+    config: {
+      schemaVersion: 1,
+      project: options.project ?? "wireseam",
+      checks,
+    },
+    totalEntries: entries.length,
+    ledger,
   };
+}
+
+export function buildConfigFromHar(
+  rawText: string,
+  options: Partial<ImportOptions> = {}
+): WireseamConfig {
+  return inspectHar(rawText, options).config;
 }
